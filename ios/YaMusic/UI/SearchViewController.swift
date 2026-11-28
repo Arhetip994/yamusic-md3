@@ -24,7 +24,7 @@ final class SearchViewController: UIViewController, UISearchBarDelegate, UITable
         tableView.delegate = self
         tableView.separatorStyle = .none
         tableView.keyboardDismissMode = .onDrag
-        tableView.contentInset = UIEdgeInsets(top: 0, bottom: 90, left: 0, right: 0)
+        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 90, right: 0)
         tableView.translatesAutoresizingMaskIntoConstraints = false
 
         view.addSubview(searchBar)

@@ -125,7 +125,7 @@ final class NowPlayingViewController: UIViewController, UITableViewDataSource, U
         lyricsTable.backgroundColor = .clear
         lyricsTable.isHidden = true
         lyricsTable.translatesAutoresizingMaskIntoConstraints = false
-        lyricsTable.contentInset = UIEdgeInsets(top: 24, bottom: 80, left: 0, right: 0)
+        lyricsTable.contentInset = UIEdgeInsets(top: 24, left: 0, bottom: 80, right: 0)
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLyricsLongPress(_:)))
         lyricsTable.addGestureRecognizer(longPress)
