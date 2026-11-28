@@ -1,0 +1,70 @@
+name: Build iOS (IPA)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+jobs:
+  ios:
+    name: iOS (Unsigned IPA)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Prepare AppIcon
+        run: |
+          mkdir -p ios/YaMusic/Assets.xcassets/AppIcon.appiconset
+          sips -z 120 120 yamusic.png --out ios/YaMusic/Assets.xcassets/AppIcon.appiconset/icon-120.png
+          sips -z 180 180 yamusic.png --out ios/YaMusic/Assets.xcassets/AppIcon.appiconset/icon-180.png
+          sips -z 1024 1024 yamusic.png --out ios/YaMusic/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          cat << 'EOF' > ios/YaMusic/Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              { "size" : "60x60", "idiom" : "iphone", "filename" : "icon-120.png", "scale" : "2x" },
+              { "size" : "60x60", "idiom" : "iphone", "filename" : "icon-180.png", "scale" : "3x" },
+              { "size" : "1024x1024", "idiom" : "ios-marketing", "filename" : "icon-1024.png", "scale" : "1x" }
+            ],
+            "info" : { "version" : 1, "author" : "xcode" }
+          }
+          EOF
+          cat << 'EOF' > ios/YaMusic/Assets.xcassets/Contents.json
+          { "info" : { "version" : 1, "author" : "xcode" } }
+          EOF
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned .app
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project YaMusic.xcodeproj \
+            -scheme YaMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .ipa
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/YaMusic.app Payload/
+          zip -r -y YaMusic-iOS.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yamusic-ios-ipa
+          path: ios/YaMusic-iOS.ipa
+          if-no-files-found: error

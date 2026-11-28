@@ -9,24 +9,36 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -44,7 +56,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -91,7 +106,7 @@ fun LyricsView(track: Track, store: LyricsStore, player: PlayerConnection, playi
 
     Box(modifier, contentAlignment = Alignment.Center) {
         when (val lyrics = state) {
-            is LyricsState.Found -> if (lyrics.trackId == track.id) SyncedLyrics(lyrics.lyrics, player, playing)
+            is LyricsState.Found -> if (lyrics.trackId == track.id) SyncedLyrics(track, lyrics.lyrics, player, playing)
             is LyricsState.Missing -> if (lyrics.trackId == track.id) {
                 EmptyState(
                     icon = "title",
@@ -108,9 +123,15 @@ fun LyricsView(track: Track, store: LyricsStore, player: PlayerConnection, playi
 }
 
 @Composable
-private fun SyncedLyrics(lyrics: Lyrics, player: PlayerConnection, playing: Boolean) {
+private fun SyncedLyrics(track: Track, lyrics: Lyrics, player: PlayerConnection, playing: Boolean) {
     val lines = lyrics.lines
     val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    val colors = MaterialTheme.colorScheme
+
+    var selectionMode by remember(track.id) { mutableStateOf(false) }
+    var selectedIndices by remember(track.id) { mutableStateOf(setOf<Int>()) }
+    var showCardSheet by remember(track.id) { mutableStateOf(false) }
 
     // Позиция — раз в кадр, пока играет: её читают только заливаемые строки и расчёт номера строки.
     // Плеер время от времени поправляет свою оценку позиции, в том числе назад, — заливка от этого
@@ -151,7 +172,8 @@ private fun SyncedLyrics(lyrics: Lyrics, player: PlayerConnection, playing: Bool
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var holdUntil by remember { mutableLongStateOf(0L) }
     LaunchedEffect(dragged) { if (dragged) holdUntil = Long.MAX_VALUE else if (holdUntil != 0L) holdUntil = System.currentTimeMillis() + HOLD_MS }
-    LaunchedEffect(active, holdUntil) {
+    LaunchedEffect(active, holdUntil, selectionMode) {
+        if (selectionMode) return@LaunchedEffect
         val wait = holdUntil - System.currentTimeMillis()
         if (wait > HOLD_MS) return@LaunchedEffect // текст держат пальцем
         if (wait > 0) delay(wait)
@@ -162,48 +184,162 @@ private fun SyncedLyrics(lyrics: Lyrics, player: PlayerConnection, playing: Bool
         if (before != null && after != null && before != after) cascade.push((before - after).toFloat(), active)
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            // края списка тают: слой рисуется отдельно и умножается на вертикальную маску
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    Brush.verticalGradient(0f to Color.Transparent, 0.16f to Color.Black, 0.82f to Color.Black, 1f to Color.Transparent),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
-        contentPadding = PaddingValues(top = 48.dp, bottom = 260.dp),
-    ) {
-        itemsIndexed(lines) { index, line ->
-            // каскад: строки ниже активной трогаются позже
-            val moved = Modifier.graphicsLayer { translationY = cascade.shift(index) }
-            // строка заливается, пока активна, и доливается, даже если следующая уже началась
-            val filling by remember(line, index) { derivedStateOf { index == active || (index == active - 1 && position < line.end) } }
-            if (line.gap) {
-                Gap(line, isActive = index == active, position = { position }, modifier = moved)
-            } else {
-                Line(
-                    line = line,
-                    distance = (abs(places[index] - places[active]) + 1) / 2,
-                    filling = filling,
-                    position = { position },
-                    onClick = { player.seekTo((line.start * 1000).toLong()) },
-                    modifier = moved,
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                // края списка тают: слой рисуется отдельно и умножается на вертикальную маску
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        Brush.verticalGradient(0f to Color.Transparent, 0.16f to Color.Black, 0.82f to Color.Black, 1f to Color.Transparent),
+                        blendMode = BlendMode.DstIn,
+                    )
+                },
+            contentPadding = PaddingValues(top = 48.dp, bottom = 260.dp),
+        ) {
+            itemsIndexed(lines) { index, line ->
+                // каскад: строки ниже активной трогаются позже
+                val moved = Modifier.graphicsLayer { translationY = cascade.shift(index) }
+                // строка заливается, пока активна, и доливается, даже если следующая уже началась
+                val filling by remember(line, index) { derivedStateOf { index == active || (index == active - 1 && position < line.end) } }
+                if (line.gap) {
+                    Gap(line, isActive = index == active, position = { position }, modifier = moved)
+                } else {
+                    val isSelected = index in selectedIndices
+                    Line(
+                        line = line,
+                        distance = (abs(places[index] - places[active]) + 1) / 2,
+                        filling = filling,
+                        selectionMode = selectionMode,
+                        selected = isSelected,
+                        position = { position },
+                        onClick = {
+                            if (selectionMode) {
+                                selectedIndices = if (isSelected) {
+                                    selectedIndices - index
+                                } else if (selectedIndices.size < 6) {
+                                    selectedIndices + index
+                                } else {
+                                    selectedIndices
+                                }
+                            } else {
+                                player.seekTo((line.start * 1000).toLong())
+                            }
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (!selectionMode) {
+                                selectionMode = true
+                                selectedIndices = setOf(index)
+                            }
+                        },
+                        modifier = moved,
+                    )
+                }
+            }
+            item {
+                Text(
+                    lyrics.source + if (lyrics.kind == "word") " · по словам" else " · по строкам",
+                    Modifier.fillMaxWidth().padding(top = 24.dp).alpha(0.6f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
                 )
             }
         }
-        item {
-            Text(
-                lyrics.source + if (lyrics.kind == "word") " · по словам" else " · по строкам",
-                Modifier.fillMaxWidth().padding(top = 24.dp).alpha(0.6f),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.End,
-            )
+
+        // Плавающая кнопка «Поделиться текстом» / панель выбора строк
+        if (!selectionMode) {
+            Surface(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    selectionMode = true
+                    val initial = if (active in lines.indices && !lines[active].gap) setOf(active) else emptySet()
+                    selectedIndices = initial
+                },
+                shape = CircleShape,
+                color = colors.surfaceContainerHigh.copy(alpha = 0.88f),
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Symbol("share", size = 18.dp, tint = colors.primary)
+                    Text(
+                        "Цитата",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                    )
+                }
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = colors.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TextButton(
+                        onClick = {
+                            selectionMode = false
+                            selectedIndices = emptySet()
+                        },
+                    ) {
+                        Text("Отмена")
+                    }
+                    Text(
+                        "Выбрано: ${selectedIndices.size}/6",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = { showCardSheet = true },
+                        enabled = selectedIndices.isNotEmpty(),
+                    ) {
+                        Symbol("auto_awesome", size = 16.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Карточка")
+                    }
+                }
+            }
         }
+    }
+
+    if (showCardSheet && selectedIndices.isNotEmpty()) {
+        val selectedTexts = remember(selectedIndices, lines) {
+            selectedIndices.sorted().mapNotNull { idx ->
+                val t = lines.getOrNull(idx)?.words?.joinToString("") { it.text }?.trim()
+                if (t.isNullOrEmpty()) null else t
+            }
+        }
+        LyricsCardSheet(
+            track = track,
+            selectedLines = selectedTexts,
+            onDismiss = {
+                showCardSheet = false
+                selectionMode = false
+                selectedIndices = emptySet()
+            },
+        )
     }
 }
 
@@ -211,29 +347,57 @@ private fun SyncedLyrics(lyrics: Lyrics, player: PlayerConnection, playing: Bool
  * Строка текста. Заливаемая — яркая слева от «фронта» и приглушённая справа, с мягкой границей: фронт
  * идёт по словам в такт. Остальные тем бледнее и размытее, чем дальше от активной.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Line(line: LyricLine, distance: Int, filling: Boolean, position: () -> Float, onClick: () -> Unit, modifier: Modifier) {
-    val color = MaterialTheme.colorScheme.onSurface
+private fun Line(
+    line: LyricLine,
+    distance: Int,
+    filling: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    position: () -> Float,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val color = colors.onSurface
     val text = remember(line) { line.words.joinToString("") { it.text } }
-    val fade by animateFloatAsState(
-        if (filling) 1f else max(0.22f, DIM * (1f - 0.1f * max(0, distance - 1))), tween(380, easing = EaseOutCubic), label = "fade",
-    )
+    val targetFade = when {
+        selectionMode -> if (selected) 1f else 0.45f
+        filling -> 1f
+        else -> max(0.22f, DIM * (1f - 0.1f * max(0, distance - 1)))
+    }
+    val fade by animateFloatAsState(targetFade, tween(380, easing = EaseOutCubic), label = "fade")
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     // дальние строки размыты не сильнее шестой: раньше с восьмой размытие пропадало вовсе, и под размытыми
     // строками оказывались резкие
-    val blur = if (filling) 0.dp else 6.dp * (0.12f + 0.11f * (distance - 1).coerceIn(0, 5))
+    val blur = if (filling || selectionMode) 0.dp else 6.dp * (0.12f + 0.11f * (distance - 1).coerceIn(0, 5))
     Text(
         text,
         modifier
             .fillMaxWidth()
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(colors.primaryContainer.copy(alpha = 0.45f))
+                        .border(1.5.dp, colors.primary.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                } else Modifier,
+            )
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = if (selected) 12.dp else 4.dp, vertical = 8.dp)
             .then(if (blur > 0.dp) Modifier.blur(blur, BlurredEdgeTreatment.Unbounded) else Modifier)
             .graphicsLayer { alpha = fade }
             .drawWithContent {
                 drawContent()
                 val measured = layout
-                if (!filling || measured == null) return@drawWithContent
+                if (selectionMode || !filling || measured == null) return@drawWithContent
                 // Звучащее слово и его готовность → где фронт заливки
                 val now = position()
                 val feather = FEATHER.toPx()
