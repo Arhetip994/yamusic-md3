@@ -17,14 +17,15 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aes::Aes128;
+use base64::prelude::*;
 use ecb::cipher::block_padding::Pkcs7;
 use ecb::cipher::{BlockEncryptMut, KeyInit};
 use md5::{Digest, Md5};
 use reqwest::header::{REFERER, USER_AGENT};
 use serde_json::{Value, json};
 
-use crate::lrc::{build_from_timed_lines, group_syllables, round3};
-use crate::text::{clean_title, norm, primary_artist, similar, version_tags};
+use crate::lrc::{build_from_timed_lines, group_syllables, lines_from_lrc, parse_lyricsplus, parse_qrc, parse_ttml, round3};
+use crate::text::{clean_title, fits_candidate, norm, primary_artist, similar, version_tags};
 use crate::{Line, LyricsQuery, TIMEOUT_SECS};
 
 const RETRIES: u32 = 2;
@@ -442,9 +443,20 @@ pub async fn lrclib_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result
         Err(HttpError::Status(404)) => {}
         Err(e) => return Err(e.into()),
     }
+    if found.is_empty() && !query.album.is_empty() {
+        let simple_params = vec![("track_name", query.title.clone()), ("artist_name", query.artist.clone())];
+        if let Ok(d) = lrclib(http, "https://lrclib.net/api/get", &simple_params).await {
+            found.push(d);
+        }
+    }
     let artist = primary_artist(&query.artist);
     let q = [("track_name", clean_title(&query.title)), ("artist_name", artist.clone())];
     extend_found(&mut found, lrclib(http, "https://lrclib.net/api/search", &q).await)?;
+    if let Some(lrc) = pick_lrclib(&found, query) {
+        return Ok(Some(lrc));
+    }
+    let full_q = format!("{artist} {}", clean_title(&query.title));
+    extend_found(&mut found, lrclib(http, "https://lrclib.net/api/search", &[("q", full_q)]).await)?;
     if let Some(lrc) = pick_lrclib(&found, query) {
         return Ok(Some(lrc));
     }
@@ -523,7 +535,16 @@ fn pick_lrclib(found: &[Value], query: &LyricsQuery) -> Option<String> {
     }
     let off = |c: &LrcCandidate| (c.duration - duration).abs();
     let near: Vec<&LrcCandidate> = all.iter().filter(|c| off(c) <= 3.0).collect();
-    let pool = if near.is_empty() { all.iter().filter(|c| off(c) <= 5.0).collect() } else { near };
+    let pool = if near.is_empty() {
+        let broader: Vec<&LrcCandidate> = all.iter().filter(|c| off(c) <= 6.0).collect();
+        if broader.is_empty() {
+            all.iter().filter(|c| off(c) <= 9.0).collect()
+        } else {
+            broader
+        }
+    } else {
+        near
+    };
     pool.iter()
         .max_by(|a, b| {
             let score = |c: &LrcCandidate| {
@@ -539,6 +560,470 @@ fn pick_lrclib(found: &[Value], query: &LyricsQuery) -> Option<String> {
 async fn lrclib(http: &reqwest::Client, url: &str, params: &[(&str, String)]) -> Result<Value, HttpError> {
     let q: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
     http_json(|| http.get(url).query(&q).header(LRCLIB_HEADER.0, LRCLIB_HEADER.1).timeout(timeout())).await
+}
+
+// ── BetterLyrics (Apple Music word-by-word TTML from boidu.dev) ──────────────
+pub async fn betterlyrics_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<Vec<Line>>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let d = query.duration.round() as i64;
+    let text = match http_text(|| {
+        http.get("https://lyrics-api.boidu.dev/getLyrics")
+            .query(&[("s", clean.as_str()), ("a", artist.as_str()), ("d", &d.to_string())])
+            .header("User-Agent", "PlasmusicLyrics/1.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    if let Ok(val) = serde_json::from_str::<Value>(&text) {
+        if let Some(ttml) = val.get("ttml").and_then(|v| v.as_str()).filter(|s| s.contains("<p")) {
+            let lines = parse_ttml(ttml);
+            if !lines.is_empty() {
+                return Ok(Some(lines));
+            }
+        }
+    }
+    if text.contains("<p") {
+        let lines = parse_ttml(&text);
+        if !lines.is_empty() {
+            return Ok(Some(lines));
+        }
+    }
+    Ok(None)
+}
+
+// ── lrc.red (Apple Music timings by ISRC & Search) ───────────────────────────
+pub async fn lrcred_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<(String, Vec<Line>)>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let q = format!("{artist} {clean}");
+    let text = match http_text(|| {
+        http.get("https://lrc.red/search.json")
+            .query(&[("q", q.as_str())])
+            .header("X-Client-ID", "PlasmusicLyrics/1.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else { return Ok(None) };
+    let hits = val.get("hits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+
+    for h in hits {
+        let title = h.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let art = h.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+        let dur = h.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let Some(isrc) = h.get("isrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else { continue };
+
+        let artists = vec![art.to_string()];
+        if fits_candidate(title, &artists, dur, &query.title, &query.artist, query.duration) {
+            let ttml_url = format!("https://lrc.red/s/{isrc}.ttml");
+            if let Ok(body) = http_text(|| {
+                http.get(&ttml_url)
+                    .header("X-Client-ID", "PlasmusicLyrics/1.0")
+                    .timeout(timeout())
+            })
+            .await
+            {
+                if body.contains("<p") {
+                    let lines = parse_ttml(&body);
+                    if !lines.is_empty() {
+                        return Ok(Some(("word".into(), lines)));
+                    }
+                }
+            }
+
+            let lrc_url = format!("https://lrc.red/s/{isrc}.lrc");
+            if let Ok(body) = http_text(|| {
+                http.get(&lrc_url)
+                    .header("X-Client-ID", "PlasmusicLyrics/1.0")
+                    .timeout(timeout())
+            })
+            .await
+            {
+                let pairs = lines_from_lrc(&body);
+                if !pairs.is_empty() {
+                    let lines = build_from_timed_lines(&pairs, query.duration);
+                    if !lines.is_empty() {
+                        return Ok(Some(("line".into(), lines)));
+                    }
+                }
+            }
+            break;
+        }
+    }
+    Ok(None)
+}
+
+// ── BiniLyrics (Apple Music by ISRC / binimum.org) ────────────────────────────
+pub async fn binilyrics_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<(String, Vec<Line>)>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let d = query.duration.round() as i64;
+    let text = match http_text(|| {
+        http.get("https://lyrics-api.binimum.org/")
+            .query(&[("track", clean.as_str()), ("artist", artist.as_str()), ("duration", &d.to_string())])
+            .header("User-Agent", "PlasmusicLyrics/1.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else { return Ok(None) };
+    let results = val.get("results").and_then(|v| v.as_array());
+    let Some(first) = results.and_then(|r| r.first()) else { return Ok(None) };
+    let Some(doc_url) = first.get("lyricsUrl").and_then(|v| v.as_str()) else { return Ok(None) };
+
+    let doc = match http_text(|| {
+        http.get(doc_url)
+            .header("User-Agent", "PlasmusicLyrics/1.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    if doc.contains("<p") || doc_url.contains(".ttml") {
+        let lines = parse_ttml(&doc);
+        if !lines.is_empty() {
+            return Ok(Some(("word".into(), lines)));
+        }
+    }
+    let pairs = lines_from_lrc(&doc);
+    if !pairs.is_empty() {
+        let lines = build_from_timed_lines(&pairs, query.duration);
+        if !lines.is_empty() {
+            return Ok(Some(("line".into(), lines)));
+        }
+    }
+    Ok(None)
+}
+
+// ── LyricsPlus (Community mirrors, word/syllable-timed) ──────────────────────
+pub async fn lyricsplus_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<Vec<Line>>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let d = query.duration.round() as i64;
+    let mirrors = ["https://lyricsplus.prjktla.my.id", "https://lyricsplus.binimum.org"];
+
+    for base in mirrors {
+        let url = format!("{base}/v2/lyrics/get");
+        if let Ok(text) = http_text(|| {
+            http.get(&url)
+                .query(&[("title", clean.as_str()), ("artist", artist.as_str()), ("duration", &d.to_string())])
+                .header("User-Agent", "PlasmusicLyrics/1.0")
+                .timeout(timeout())
+        })
+        .await
+        {
+            if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                if let Some(arr) = val.get("lyrics").filter(|v| v.is_array()) {
+                    let lines = parse_lyricsplus(arr);
+                    if !lines.is_empty() {
+                        return Ok(Some(lines));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+// ── BetterLyrics Portato (QQ Music karaoke timings) ──────────────────────────
+pub async fn portato_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<Vec<Line>>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let d = query.duration.round() as i64;
+    let text = match http_text(|| {
+        http.get("https://lyrics-api.boidu.dev/qq/getLyrics")
+            .query(&[("s", clean.as_str()), ("a", artist.as_str()), ("d", &d.to_string())])
+            .header("User-Agent", "PlasmusicLyrics/1.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    if let Ok(val) = serde_json::from_str::<Value>(&text) {
+        if let Some(qrc) = val.get("lyrics").and_then(|v| v.as_str()) {
+            let lines = parse_qrc(qrc);
+            if !lines.is_empty() {
+                return Ok(Some(lines));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// ── Unison (boidu.dev community database) ───────────────────────────────────
+pub async fn unison_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<(String, Vec<Line>)>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let d = query.duration.round() as i64;
+    let text = match http_text(|| {
+        http.get("https://unison.boidu.dev/lyrics")
+            .query(&[("song", clean.as_str()), ("artist", artist.as_str()), ("duration", &d.to_string())])
+            .header("User-Agent", "PlasmusicLyrics/1.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else { return Ok(None) };
+    if let Some(raw) = val.pointer("/data/lyrics").and_then(|v| v.as_str()) {
+        let fmt = val.pointer("/data/format").and_then(|v| v.as_str()).unwrap_or("");
+        if fmt.eq_ignore_ascii_case("ttml") || raw.contains("<p") {
+            let lines = parse_ttml(raw);
+            if !lines.is_empty() {
+                return Ok(Some(("word".into(), lines)));
+            }
+        }
+        let pairs = lines_from_lrc(raw);
+        if !pairs.is_empty() {
+            let lines = build_from_timed_lines(&pairs, query.duration);
+            if !lines.is_empty() {
+                return Ok(Some(("line".into(), lines)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// ── KuGou Music ──────────────────────────────────────────────────────────────
+pub async fn kugou_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<Vec<Line>>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let kw = format!("{artist} {clean}");
+    let dur_ms = (query.duration * 1000.0).round() as i64;
+    let text = match http_text(|| {
+        http.get("https://lyrics.kugou.com/search")
+            .query(&[
+                ("ver", "1"),
+                ("man", "yes"),
+                ("client", "pc"),
+                ("keyword", kw.as_str()),
+                ("duration", &dur_ms.to_string()),
+                ("hash", ""),
+            ])
+            .header("Referer", "https://www.kugou.com/")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else { return Ok(None) };
+    let candidates = val.get("candidates").and_then(|v| v.as_array());
+    let Some(first) = candidates.and_then(|c| c.first()) else { return Ok(None) };
+    let id_str = first.get("id").and_then(|v| {
+        if v.is_string() {
+            v.as_str().map(|s| s.to_string())
+        } else {
+            v.as_i64().map(|n| n.to_string())
+        }
+    });
+    let key_str = first.get("accesskey").and_then(|v| v.as_str());
+    let (Some(id), Some(key)) = (id_str, key_str) else { return Ok(None) };
+
+    let dl_text = match http_text(|| {
+        http.get("https://lyrics.kugou.com/download")
+            .query(&[
+                ("ver", "1"),
+                ("client", "pc"),
+                ("fmt", "lrc"),
+                ("charset", "utf8"),
+                ("id", id.as_str()),
+                ("accesskey", key),
+            ])
+            .header("Referer", "https://www.kugou.com/")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(dl_val) = serde_json::from_str::<Value>(&dl_text) else { return Ok(None) };
+    let Some(b64) = dl_val.get("content").and_then(|v| v.as_str()) else { return Ok(None) };
+    let Ok(decoded) = BASE64_STANDARD.decode(b64.trim()) else { return Ok(None) };
+    let lrc = String::from_utf8_lossy(&decoded);
+    let pairs = lines_from_lrc(&lrc);
+    if !pairs.is_empty() {
+        let lines = build_from_timed_lines(&pairs, query.duration);
+        if !lines.is_empty() {
+            return Ok(Some(lines));
+        }
+    }
+    Ok(None)
+}
+
+// ── Tencent QQ Music ─────────────────────────────────────────────────────────
+pub async fn qqmusic_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<Vec<Line>>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let q = format!("{artist} {clean}");
+    let text = match http_text(|| {
+        http.get("https://c.y.qq.com/soso/fcgi-bin/client_search_cp")
+            .query(&[("format", "json"), ("p", "1"), ("n", "8"), ("w", q.as_str())])
+            .header("Referer", "https://y.qq.com/")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else { return Ok(None) };
+    let list = val.pointer("/data/song/list").and_then(|v| v.as_array());
+    let Some(list) = list else { return Ok(None) };
+
+    for s in list {
+        let title = s.get("songname").and_then(|v| v.as_str()).unwrap_or("");
+        let artists: Vec<String> = s
+            .get("singer")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|si| si.get("name").and_then(|n| n.as_str()).map(|n| n.to_string())).collect())
+            .unwrap_or_default();
+        let dur = s.get("interval").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let Some(mid) = s.get("songmid").and_then(|v| v.as_str()) else { continue };
+
+        if fits_candidate(title, &artists, dur, &query.title, &query.artist, query.duration) {
+            if let Ok(dl_text) = http_text(|| {
+                http.get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
+                    .query(&[("format", "json"), ("songmid", mid)])
+                    .header("Referer", "https://y.qq.com/")
+                    .timeout(timeout())
+            })
+            .await
+            {
+                if let Ok(dl_val) = serde_json::from_str::<Value>(&dl_text) {
+                    if let Some(b64) = dl_val.get("lyric").and_then(|v| v.as_str()) {
+                        if let Ok(decoded) = BASE64_STANDARD.decode(b64.trim()) {
+                            let lrc = String::from_utf8_lossy(&decoded);
+                            let pairs = lines_from_lrc(&lrc);
+                            if !pairs.is_empty() {
+                                let lines = build_from_timed_lines(&pairs, query.duration);
+                                if !lines.is_empty() {
+                                    return Ok(Some(lines));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+    Ok(None)
+}
+
+// ── Deezer Music ─────────────────────────────────────────────────────────────
+pub async fn deezer_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Result<Option<Vec<Line>>, String> {
+    let clean = clean_title(&query.title);
+    let artist = primary_artist(&query.artist);
+    let q = format!("{artist} {clean}");
+
+    // 1. Anonymous auth token
+    let auth_text = match http_text(|| {
+        http.get("https://auth.deezer.com/login/anonymous?jo=p&rto=c&i=c")
+            .header("Referer", "https://www.deezer.com/")
+            .header("User-Agent", "Mozilla/5.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(auth_val) = serde_json::from_str::<Value>(&auth_text) else { return Ok(None) };
+    let Some(jwt) = auth_val.get("jwt").and_then(|v| v.as_str()) else { return Ok(None) };
+
+    // 2. Search track
+    let search_text = match http_text(|| {
+        http.get("https://api.deezer.com/search")
+            .query(&[("limit", "8"), ("q", q.as_str())])
+            .header("User-Agent", "Mozilla/5.0")
+            .timeout(timeout())
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let Ok(search_val) = serde_json::from_str::<Value>(&search_text) else { return Ok(None) };
+    let tracks = search_val.get("data").and_then(|v| v.as_array());
+    let Some(tracks) = tracks else { return Ok(None) };
+
+    for t in tracks {
+        let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let art = t.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("");
+        let dur = t.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let Some(track_id) = t.get("id").and_then(|v| {
+            if v.is_string() {
+                v.as_str().map(|s| s.to_string())
+            } else {
+                v.as_i64().map(|n| n.to_string())
+            }
+        }) else {
+            continue;
+        };
+
+        let artists = vec![art.to_string()];
+        if fits_candidate(title, &artists, dur, &query.title, &query.artist, query.duration) {
+            let body = json!({
+                "operationName": "TrackLyrics",
+                "variables": { "trackId": track_id },
+                "query": "query TrackLyrics($trackId: String!) { track(trackId: $trackId) { lyrics { synchronizedLines { lrcTimestamp line } } } }"
+            });
+            let jwt_bearer = format!("Bearer {jwt}");
+            let gql_resp = http_text(|| {
+                http.post("https://pipe.deezer.com/api")
+                    .header("Authorization", &jwt_bearer)
+                    .header("Referer", "https://www.deezer.com/")
+                    .header("User-Agent", "Mozilla/5.0")
+                    .header("Content-Type", "application/json")
+                    .body(body.to_string())
+                    .timeout(timeout())
+            })
+            .await;
+
+            if let Ok(resp_str) = gql_resp {
+                if let Ok(resp_val) = serde_json::from_str::<Value>(&resp_str) {
+                    if let Some(lines_arr) = resp_val.pointer("/data/track/lyrics/synchronizedLines").and_then(|v| v.as_array()) {
+                        let mut lrc_str = String::new();
+                        for item in lines_arr {
+                            let stamp = item.get("lrcTimestamp").and_then(|v| v.as_str()).unwrap_or("");
+                            let text = item.get("line").and_then(|v| v.as_str()).unwrap_or("");
+                            lrc_str.push_str(stamp);
+                            lrc_str.push_str(text);
+                            lrc_str.push('\n');
+                        }
+                        let pairs = lines_from_lrc(&lrc_str);
+                        if !pairs.is_empty() {
+                            let lines = build_from_timed_lines(&pairs, query.duration);
+                            if !lines.is_empty() {
+                                return Ok(Some(lines));
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

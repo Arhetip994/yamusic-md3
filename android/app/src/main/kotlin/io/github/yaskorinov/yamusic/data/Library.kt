@@ -2,6 +2,7 @@ package io.github.yaskorinov.yamusic.data
 
 import android.util.Log
 import io.github.yaskorinov.yamusic.api.ApiException
+import io.github.yaskorinov.yamusic.api.Artist
 import io.github.yaskorinov.yamusic.api.Playlist
 import io.github.yaskorinov.yamusic.api.Track
 import io.github.yaskorinov.yamusic.api.YandexApi
@@ -34,6 +35,7 @@ private class LibrarySnapshot(
     val liked: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val playlistTracks: Map<String, List<Track>> = emptyMap(),
+    val likedArtists: List<Artist> = emptyList(),
 )
 
 /**
@@ -68,6 +70,9 @@ class Library(
     private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
     val playlists = _playlists.asStateFlow()
 
+    private val _likedArtists = MutableStateFlow<List<Artist>>(emptyList())
+    val likedArtists = _likedArtists.asStateFlow()
+
     /** Короткие сообщения о сделанном («Добавлено в …», «Волна закреплена») — их показывает главный экран. */
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -77,6 +82,9 @@ class Library(
 
     /** Подсказка волне: (like | unlike | dislike, трек). */
     var onFeedback: ((String, Track) -> Unit)? = null
+
+    /** Колбэк при добавлении лайка (для автоскачивания). */
+    var onLiked: ((Track) -> Unit)? = null
 
     private val playlistTracks = HashMap<String, TrackList>()
     private val loadedPlaylists = HashSet<String>() // обновлены с сервера в этом запуске
@@ -107,6 +115,14 @@ class Library(
                 save(uid)
             } catch (e: IOException) {
                 offline(e, "плейлисты")
+            }
+        }
+        scope.launch {
+            try {
+                _likedArtists.value = api.likedArtists(uid)
+                save(uid)
+            } catch (e: Exception) {
+                Log.w(TAG, "любимые артисты не загрузились: ${e.message}")
             }
         }
         scope.launch {
@@ -158,6 +174,7 @@ class Library(
         _liked.value = snapshot.liked
         _likedIds.value = snapshot.liked.mapTo(HashSet()) { it.id }
         _playlists.value = snapshot.playlists
+        _likedArtists.value = snapshot.likedArtists
         for ((id, tracks) in snapshot.playlistTracks) playlistTracks.getOrPut(id) { TrackList() }.tracks.value = tracks
     }
 
@@ -166,6 +183,7 @@ class Library(
             liked = _liked.value,
             playlists = _playlists.value,
             playlistTracks = playlistTracks.mapValues { it.value.tracks.value }.filterValues { it.isNotEmpty() },
+            likedArtists = _likedArtists.value,
         )
         scope.launch(disk) {
             val file = File(dir, "library-$uid.json")
@@ -204,6 +222,7 @@ class Library(
         val liked = track.id !in _likedIds.value
         apply(track, liked)
         onFeedback?.invoke(if (liked) "like" else "unlike", track)
+        if (liked) onLiked?.invoke(track)
         scope.launch {
             try {
                 api.setLiked(uid, track.fullId, liked)

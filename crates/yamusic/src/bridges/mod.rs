@@ -2,6 +2,7 @@
 //! подхватывается build.rs автоматически; здесь — объявления модулей и общие помощники мостов.
 pub mod auth;
 pub mod catalog;
+pub mod connect;
 pub mod data;
 pub mod library;
 pub mod lyrics;

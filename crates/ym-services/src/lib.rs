@@ -112,7 +112,7 @@ impl Services {
             options.no_report,
         );
         let fetcher = ym_lyrics::LyricsFetcher::new(ym_platform::dirs::cache_subdir("lyrics"));
-        let lyrics = LyricsService::new(rt.clone(), auth.clone(), player.clone(), fetcher);
+        let lyrics = LyricsService::new(rt.clone(), auth.clone(), player.clone(), fetcher, settings.clone());
         reporter::spawn(rt, auth.clone(), player.clone(), options.no_report);
         glue::spawn_settings_glue(rt, settings.clone(), player.clone());
 

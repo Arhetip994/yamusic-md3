@@ -335,6 +335,20 @@ fun ExplicitBadge() {
     }
 }
 
+/** Отметка «AI» у треков, сгенерированных нейросетями. */
+@Composable
+fun AiBadge() {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .background(colors.tertiaryContainer.copy(alpha = 0.8f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("AI", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
+    }
+}
+
 /** Верхняя панель страницы: «назад» и заголовок, который проявляется, когда шапка уехала из виду. */
 @Composable
 fun TopBar(title: String, showTitle: Boolean = true, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {

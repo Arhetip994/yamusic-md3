@@ -62,6 +62,7 @@ import io.github.yaskorinov.yamusic.playback.PlayerState
 import io.github.yaskorinov.yamusic.ui.ArtistScreen
 import io.github.yaskorinov.yamusic.ui.Avatar
 import io.github.yaskorinov.yamusic.ui.CollectionScreen
+import io.github.yaskorinov.yamusic.ui.ConnectSheet
 import io.github.yaskorinov.yamusic.ui.CoverBackdrop
 import io.github.yaskorinov.yamusic.ui.LocalDownloaded
 import io.github.yaskorinov.yamusic.ui.LocalLibrary
@@ -201,6 +202,7 @@ private fun Home(app: App, playerState: PlayerState, direction: Int) {
     val theme = LocalTheme.current
     // Меню трека (долгое нажатие) и короткие сообщения библиотеки — поверх всего, включая полноэкранный плеер
     var menuTrack by remember { mutableStateOf<Track?>(null) }
+    var showConnectSheet by rememberSaveable { mutableStateOf(false) }
     val snackbars = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { app.library.messages.collect { snackbars.showSnackbar(it) } }
     val menuActions = TrackMenuActions(
@@ -272,7 +274,7 @@ private fun Home(app: App, playerState: PlayerState, direction: Int) {
                         },
                         label = "page",
                     ) { shown ->
-                        Page(app, playerState, shown.tab, shown.page, padding, push, pop)
+                        Page(app, playerState, shown.tab, shown.page, padding, push, pop, onOpenConnect = { showConnectSheet = true })
                     }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = hasTrack,
@@ -319,10 +321,14 @@ private fun Home(app: App, playerState: PlayerState, direction: Int) {
                     expanded = false
                     if (path.substringAfterLast('\n') != it) push(it)
                 },
+                onOpenConnect = { showConnectSheet = true },
             )
             SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 72.dp))
         }
         menuTrack?.let { track -> TrackMenuSheet(track, app, playerState, menuActions) { menuTrack = null } }
+        if (showConnectSheet) {
+            ConnectSheet(app) { showConnectSheet = false }
+        }
     }
     BackHandler(enabled = expanded || path.isNotEmpty()) {
         if (expanded) expanded = false else pop()
@@ -339,6 +345,7 @@ private fun Page(
     padding: PaddingValues,
     push: (String) -> Unit,
     pop: () -> Unit,
+    onOpenConnect: () -> Unit = {},
 ) {
     val playlists by app.library.playlists.collectAsStateWithLifecycle()
     val downloaded by app.downloads.done.collectAsStateWithLifecycle()
@@ -433,7 +440,7 @@ private fun Page(
             )
         }
         tab == Tab.Wave -> WaveScreen(app.wave, app.player, playerState, padding)
-        tab == Tab.Account -> SettingsScreen(app, padding)
+        tab == Tab.Account -> SettingsScreen(app, padding, onOpenConnect)
         tab == Tab.Search -> SearchScreen(
             catalog = app.catalog,
             player = app.player,
@@ -444,11 +451,13 @@ private fun Page(
         )
         else -> CollectionScreen(
             library = app.library,
+            stats = app.stats,
             contentPadding = padding,
             onOpenLiked = { push(PAGE_LIKED) },
             downloadedCount = downloaded.size,
             onOpenDownloaded = { push(PAGE_DOWNLOADED) },
             onOpenPlaylist = { push(PAGE_PLAYLIST + it.id) },
+            onOpenArtist = { push(PAGE_ARTIST + it) },
         )
     }
 }

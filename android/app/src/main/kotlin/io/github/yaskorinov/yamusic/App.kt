@@ -41,10 +41,12 @@ class App : Application(), SingletonImageLoader.Factory {
     val library by lazy { Library(scope, api, session, filesDir) }
     val downloads by lazy { Downloads(scope, api, http, settings, this) }
     val player by lazy { PlayerConnection(this) }
+    val stats by lazy { io.github.yaskorinov.yamusic.data.ListeningStats(scope, filesDir) }
     val reporter by lazy { PlayReporter(scope, api, session, settings) }
     val wave by lazy { Wave(scope, api, session, settings, player) { tracker } }
     val catalog by lazy { Catalog(scope, api) }
-    val lyrics by lazy { LyricsStore(scope, api, http, this) }
+    val lyrics by lazy { LyricsStore(scope, api, http, settings, this) }
+    val connect by lazy { io.github.yaskorinov.yamusic.connect.ConnectClient(scope, http, this) }
     val levels = LevelMeter()
 
     /** Плеер в сервисе воспроизведения; null, пока сервис не запущен. */
@@ -52,7 +54,26 @@ class App : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        player.attachConnectClient(connect, scope)
         library.onFeedback = wave::liked // оба подписываются на вход
+        library.onLiked = { track ->
+            if (settings.autoDownloadOnLike.value) {
+                downloads.enqueue(listOf(track))
+            }
+        }
+        // Автоскачивание играющего трека, если он уже в избранном («Мне нравится»)
+        scope.launch {
+            player.state.collect { st ->
+                val tr = st.track
+                if (tr != null) {
+                    if (settings.excludeAiTracks.value && tr.isAi && st.wave) {
+                        player.next()
+                    } else if (settings.autoDownloadLikedOnPlay.value && tr.id in library.likedIds.value && downloads.fileOf(tr.id) == null) {
+                        downloads.enqueue(listOf(tr))
+                    }
+                }
+            }
+        }
         session.start()
         // Сеть появилась или сменилась (Wi-Fi вместо мобильной): продолжить скачивание, обновить библиотеку
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {

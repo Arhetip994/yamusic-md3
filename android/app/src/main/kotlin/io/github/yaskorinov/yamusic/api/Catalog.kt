@@ -1,7 +1,10 @@
 package io.github.yaskorinov.yamusic.api
 
+import kotlinx.serialization.Serializable
+
 private fun coverUrl(uri: String, side: Int): String = if (uri.isEmpty()) "" else "https://" + uri.replace("%%", "${side}x$side")
 
+@Serializable
 data class Album(
     val id: String,
     val title: String,
@@ -16,6 +19,7 @@ data class Album(
     fun cover(side: Int = 300): String = coverUrl(coverUri, side)
 }
 
+@Serializable
 data class Artist(val id: String, val name: String, val coverUri: String) {
     fun cover(side: Int = 300): String = coverUrl(coverUri, side)
 }

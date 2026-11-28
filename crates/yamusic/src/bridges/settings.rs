@@ -45,6 +45,8 @@ pub mod qobject {
         #[qproperty(QString, wave_seeds, cxx_name = "waveSeeds", READ, WRITE = set_wave_seeds, NOTIFY = wave_seeds_changed)]
         #[qproperty(bool, close_to_tray, cxx_name = "closeToTray", READ, WRITE = set_close_to_tray, NOTIFY = close_to_tray_changed)]
         #[qproperty(i32, wheel_step, cxx_name = "wheelStep", READ, WRITE = set_wheel_step, NOTIFY = wheel_step_changed)]
+        #[qproperty(QString, lyrics_providers_order, cxx_name = "lyricsProvidersOrder", READ, WRITE = set_lyrics_providers_order, NOTIFY = lyrics_providers_order_changed)]
+        #[qproperty(QString, enabled_lyrics_providers, cxx_name = "enabledLyricsProviders", READ, WRITE = set_enabled_lyrics_providers, NOTIFY = enabled_lyrics_providers_changed)]
         type Settings = super::SettingsRust;
 
         fn window_buttons_value(self: &Settings) -> bool;
@@ -76,6 +78,8 @@ pub mod qobject {
         fn set_wave_seeds(self: Pin<&mut Settings>, value: QString);
         fn set_close_to_tray(self: Pin<&mut Settings>, value: bool);
         fn set_wheel_step(self: Pin<&mut Settings>, value: i32);
+        fn set_lyrics_providers_order(self: Pin<&mut Settings>, value: QString);
+        fn set_enabled_lyrics_providers(self: Pin<&mut Settings>, value: QString);
 
         #[qsignal]
         #[cxx_name = "themeModeChanged"]
@@ -158,6 +162,12 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "wheelStepChanged"]
         fn wheel_step_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "lyricsProvidersOrderChanged"]
+        fn lyrics_providers_order_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "enabledLyricsProvidersChanged"]
+        fn enabled_lyrics_providers_changed(self: Pin<&mut Settings>);
     }
 
     impl cxx_qt::Threading for Settings {}
@@ -282,6 +292,8 @@ settings! {
     wave_seeds: QString = WaveSeeds, set_wave_seeds, wave_seeds_changed;
     close_to_tray: bool = CloseToTray, set_close_to_tray, close_to_tray_changed;
     wheel_step: i32 = WheelStep, set_wheel_step, wheel_step_changed;
+    lyrics_providers_order: QString = LyricsProvidersOrder, set_lyrics_providers_order, lyrics_providers_order_changed;
+    enabled_lyrics_providers: QString = EnabledLyricsProviders, set_enabled_lyrics_providers, enabled_lyrics_providers_changed;
 }
 
 impl qobject::Settings {

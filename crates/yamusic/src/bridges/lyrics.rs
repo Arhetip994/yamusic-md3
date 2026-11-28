@@ -30,6 +30,14 @@ pub mod qobject {
 
         #[qsignal]
         fn changed(self: Pin<&mut Lyrics>);
+
+        #[qinvokable]
+        #[cxx_name = "reload"]
+        fn reload(self: Pin<&mut Lyrics>);
+
+        #[qinvokable]
+        #[cxx_name = "clearCache"]
+        fn clear_cache(self: Pin<&mut Lyrics>);
     }
 
     impl cxx_qt::Threading for Lyrics {}
@@ -77,6 +85,14 @@ impl qobject::Lyrics {
         this.kind = QString::from(next.kind.as_str());
         this.snapshot = next;
         self.changed();
+    }
+
+    fn reload(self: Pin<&mut Self>) {
+        ctx().services.lyrics.reload();
+    }
+
+    fn clear_cache(self: Pin<&mut Self>) {
+        ctx().services.lyrics.clear_cache();
     }
 }
 

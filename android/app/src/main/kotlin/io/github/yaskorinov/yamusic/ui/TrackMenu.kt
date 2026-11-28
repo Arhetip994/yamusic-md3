@@ -177,14 +177,30 @@ private fun ColumnScope.Main(
     val pinned = seed in pins
     val current = state.track?.id == track.id
     val hasAlbum = track.albumId.isNotEmpty()
+    val doneDownloads by app.downloads.done.collectAsStateWithLifecycle()
+    val isDownloaded = track.id in doneDownloads
+    val isPending = app.downloads.pending.collectAsStateWithLifecycle().value.any { it.id == track.id }
 
     Group {
         Item("push_pin", if (pinned) "Открепить Мою волну" else "Закрепить Мою волну", Place.First, chosen = pinned) {
             app.library.toggleWavePin(seed)
             close {}
         }
-        Item("radio", "Моя волна по треку", Place.Last) {
+        Item("radio", "Моя волна по треку", Place.Middle) {
             app.wave.playStation(seed)
+            close {}
+        }
+        Item(
+            if (isDownloaded) "download_done" else "download",
+            if (isDownloaded) "Удалить из скачанных" else if (isPending) "В очереди на скачивание" else "Скачать трек",
+            Place.Last,
+            chosen = isDownloaded,
+        ) {
+            if (isDownloaded || isPending) {
+                app.downloads.remove(listOf(track.id))
+            } else {
+                app.downloads.enqueue(listOf(track))
+            }
             close {}
         }
     }

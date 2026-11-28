@@ -8,6 +8,7 @@
 
 #include "yamusic/src/bridges/auth.cxxqt.h"
 #include "yamusic/src/bridges/catalog.cxxqt.h"
+#include "yamusic/src/bridges/connect.cxxqt.h"
 #include "yamusic/src/bridges/data.cxxqt.h"
 #include "yamusic/src/bridges/library.cxxqt.h"
 #include "yamusic/src/bridges/lyrics.cxxqt.h"
@@ -47,6 +48,7 @@ register_qml_types()
   singleton<Wave>("Wave");
   singleton<Catalog>("Catalog");
   singleton<Lyrics>("Lyrics");
+  singleton<Connect>("Connect");
 
   qmlRegisterType<TrackFilter>(URI, 1, 0, "TrackFilter");
   qmlRegisterUncreatableType<DictListModel>(URI, 1, 0, "DictListModel", QStringLiteral("модель создаётся в Rust"));

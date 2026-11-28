@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, watch};
 use ym_api::items::TrackItem;
 use ym_api::{LyricsFormat, YmClient};
 use ym_lyrics::{Line, LyricsFetcher, LyricsQuery, LyricsResult, YandexLrc};
+use ym_platform::{SettingKey, SettingsStore};
 use ym_player::{PlayerEvent, PlayerHandle};
 
 use crate::auth::AuthService;
@@ -101,11 +102,18 @@ pub struct LyricsService {
     auth: Arc<AuthService>,
     player: PlayerHandle,
     fetcher: LyricsFetcher,
+    settings: Arc<SettingsStore>,
     epoch: Mutex<u64>,
 }
 
 impl LyricsService {
-    pub fn new(rt: Handle, auth: Arc<AuthService>, player: PlayerHandle, fetcher: LyricsFetcher) -> Arc<Self> {
+    pub fn new(
+        rt: Handle,
+        auth: Arc<AuthService>,
+        player: PlayerHandle,
+        fetcher: LyricsFetcher,
+        settings: Arc<SettingsStore>,
+    ) -> Arc<Self> {
         let mut events = player.subscribe().events;
         let service = Arc::new(LyricsService {
             snapshot: watch::Sender::new(LyricsSnapshot::default()),
@@ -113,6 +121,7 @@ impl LyricsService {
             auth,
             player,
             fetcher,
+            settings: settings.clone(),
             epoch: Mutex::new(0),
         });
         let weak = Arc::downgrade(&service);
@@ -142,6 +151,20 @@ impl LyricsService {
                 }
             }
         });
+
+        // Перезагрузка при изменении настроек источников текстов
+        let weak_settings = Arc::downgrade(&service);
+        let mut settings_sub = settings.subscribe();
+        rt.spawn(async move {
+            while let Ok(key) = settings_sub.recv().await {
+                if matches!(key, SettingKey::LyricsProvidersOrder | SettingKey::EnabledLyricsProviders) {
+                    if let Some(me) = weak_settings.upgrade() {
+                        me.reload();
+                    }
+                }
+            }
+        });
+
         service
     }
 
@@ -152,6 +175,23 @@ impl LyricsService {
 
     pub fn snapshot(&self) -> LyricsSnapshot {
         self.snapshot.borrow().clone()
+    }
+
+    /// Перезагрузить текст текущего трека (сброс кэша в памяти и повторный поиск)
+    pub fn reload(self: &Arc<Self>) {
+        self.snapshot.send_modify(|s| {
+            s.status = LyricsStatus::Idle;
+            s.track_id = String::new();
+        });
+        self.clone().load();
+    }
+
+    /// Очистить дисковый кэш текстов и перезагрузить
+    pub fn clear_cache(self: &Arc<Self>) {
+        let cache_dir = self.fetcher.cache_dir();
+        let _ = std::fs::remove_dir_all(cache_dir);
+        let _ = std::fs::create_dir_all(cache_dir);
+        self.reload();
     }
 
     fn load(self: Arc<Self>) {
@@ -177,7 +217,13 @@ impl LyricsService {
         let query = query_for(&track);
         let yandex = self.auth.client().map(|c| yandex_lrc(c, track_id.clone()));
         let fetcher = self.fetcher.clone();
-        let task = self.rt.spawn(async move { fetcher.fetch_cached(&query, yandex).await });
+
+        let order_str = self.settings.get_str(SettingKey::LyricsProvidersOrder);
+        let enabled_str = self.settings.get_str(SettingKey::EnabledLyricsProviders);
+        let order: Vec<String> = order_str.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let enabled: Vec<String> = enabled_str.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+
+        let task = self.rt.spawn(async move { fetcher.fetch_cached_ordered(&query, yandex, &order, &enabled).await });
         let me = self.clone();
         self.rt.spawn(async move {
             let result = task.await;

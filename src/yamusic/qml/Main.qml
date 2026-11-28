@@ -269,6 +269,7 @@ Window {
                     window: win
                     showMenuButton: win.layoutMode !== "full"
                     onMenuClicked: sidebar.openDrawer()
+                    onOpenConnect: connectDialog.open()
                     z: 2
                 }
 
@@ -305,6 +306,7 @@ Window {
                     compact: win.layoutMode !== "full" || win.width < 860
                     z: 3
                     onOpenNowPlaying: center => nowPlaying.show(center)
+                    onOpenConnect: connectDialog.open()
                 }
             }
 
@@ -330,6 +332,7 @@ Window {
             id: nowPlaying
             anchors.fill: parent
             compact: win.layoutMode !== "full"
+            onOpenConnect: connectDialog.open()
             z: 100
         }
     }
@@ -460,6 +463,10 @@ Window {
     }
     NewPlaylistDialog {
         id: newPlaylistDialog
+        z: 2100
+    }
+    ConnectDialog {
+        id: connectDialog
         z: 2100
     }
     Snackbar {

@@ -21,29 +21,74 @@ data class Track(
     val available: Boolean = true,
     /** Исполнители по отдельности — для перехода на их страницы. */
     val artistRefs: List<ArtistRef> = emptyList(),
+    /** Трек сгенерирован ИИ / нейросетью. */
+    val isAi: Boolean = false,
 ) {
     /** 'id:albumId' — так API лайков и волны однозначно находит трек. */
     val fullId: String get() = if (albumId.isEmpty()) id else "$id:$albumId"
 
     /** Сторона — из набора Яндекса: 50, 100, 200, 300, 400, 600, 800, 1000. */
-    fun cover(side: Int = 200): String =
-        if (coverUri.isEmpty()) "" else "https://" + coverUri.replace("%%", "${side}x$side")
+    fun cover(side: Int = 200): String {
+        if (coverUri.isEmpty()) return ""
+        val url = if (coverUri.startsWith("http://") || coverUri.startsWith("https://")) {
+            coverUri
+        } else {
+            "https://$coverUri"
+        }
+        return url.replace("%%", "${side}x$side")
+    }
+}
+
+private val AI_ARTIST_REGEX = Regex("""^(suno(\.ai)?|udio(\.ai)?|нейросеть|ии|ai\s*(artist|cover|music)?)$""", RegexOption.IGNORE_CASE)
+private val AI_KEYWORD_REGEX = Regex("""\b(suno(\.ai)?|udio(\.ai)?|нейро(сеть|кавер)?|ai\s*(cover|generated|music|vocal|song|remix)?|ии\s*(кавер|музыка|трек)?)\b""", RegexOption.IGNORE_CASE)
+private val AI_BRACKET_REGEX = Regex("""[(\[]\s*(ai|ии|suno|udio)\s*[)\]]""", RegexOption.IGNORE_CASE)
+
+fun checkIsAi(
+    title: String,
+    version: String,
+    artists: List<String>,
+    disclaimers: List<String> = emptyList(),
+    contentWarning: String = "",
+): Boolean {
+    // 1. Официальные метки/дисклеймеры сервиса
+    if (disclaimers.any { d ->
+        d.equals("ai", ignoreCase = true) ||
+        d.contains("ai_generated", ignoreCase = true) ||
+        d.contains("fully_ai", ignoreCase = true) ||
+        d.contains("partly_ai", ignoreCase = true) ||
+        d.contains("generated", ignoreCase = true) ||
+        d.contains("neural", ignoreCase = true)
+    }) return true
+
+    if (contentWarning.contains("ai", ignoreCase = true)) return true
+
+    // 2. Имена авторов/исполнителей
+    if (artists.any { AI_ARTIST_REGEX.containsMatchIn(it.trim()) }) return true
+
+    // 3. Название или версия (AI Cover, Suno, Нейросеть)
+    if (version.isNotEmpty() && (AI_KEYWORD_REGEX.containsMatchIn(version) || AI_BRACKET_REGEX.containsMatchIn(version))) return true
+    if (AI_KEYWORD_REGEX.containsMatchIn(title) || AI_BRACKET_REGEX.containsMatchIn(title)) return true
+
+    return false
 }
 
 fun TrackDto.toTrack(): Track {
     val album = albums.firstOrNull()
+    val artistNames = artists.map { it.name }.filter { it.isNotEmpty() }
+    val isAi = checkIsAi(title, version, artistNames, disclaimers, contentWarning)
     return Track(
         id = id,
         albumId = album?.id.orEmpty(),
         title = title,
         version = version,
-        artists = artists.map { it.name }.filter { it.isNotEmpty() }.joinToString(", "),
+        artists = artistNames.joinToString(", "),
         album = album?.title.orEmpty(),
         coverUri = coverUri.ifEmpty { album?.coverUri.orEmpty() },
         durationMs = durationMs,
         explicit = contentWarning == "explicit",
         available = available,
         artistRefs = artists.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }.map { ArtistRef(it.id, it.name) },
+        isAi = isAi,
     )
 }
 
@@ -61,8 +106,15 @@ data class Playlist(
     /** 'uid:kind' — так плейлист называют учёт прослушиваний и ключи списков. */
     val id: String get() = "$uid:$kind"
 
-    fun cover(side: Int = 200): String =
-        if (coverUri.isEmpty()) "" else "https://" + coverUri.replace("%%", "${side}x$side")
+    fun cover(side: Int = 200): String {
+        if (coverUri.isEmpty()) return ""
+        val url = if (coverUri.startsWith("http://") || coverUri.startsWith("https://")) {
+            coverUri
+        } else {
+            "https://$coverUri"
+        }
+        return url.replace("%%", "${side}x$side")
+    }
 }
 
 fun PlaylistDto.toPlaylist(): Playlist = Playlist(

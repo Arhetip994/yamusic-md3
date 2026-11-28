@@ -10,10 +10,21 @@ android {
 
     defaultConfig {
         applicationId = "io.github.yaskorinov.yamusic"
-        minSdk = 33
+        minSdk = 26
         targetSdk = 36
         versionCode = 3
         versionName = "0.3.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = file("../release.keystore")
+            storePassword = "yamusic123"
+            keyAlias = "yamusic"
+            keyPassword = "yamusic123"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
     }
 
     buildTypes {
@@ -21,8 +32,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Свой ключ для выпуска появится вместе с первой сборкой «для друзей»
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -34,9 +44,6 @@ android {
     buildFeatures {
         compose = true
     }
-
-    // Шрифты и таблица значков — те же файлы, что у десктопного клиента
-    sourceSets["main"].assets.directories += "../../src/yamusic/assets/fonts"
 }
 
 dependencies {
@@ -58,6 +65,10 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.okhttp)
     implementation(libs.material.color.utilities)
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
 
     testImplementation(libs.junit)
 }

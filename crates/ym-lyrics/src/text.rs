@@ -137,6 +137,65 @@ pub fn is_meta_line(text: &str) -> bool {
     META_LINE.is_match(text)
 }
 
+pub fn fits_candidate(
+    cand_title: &str,
+    cand_artists: &[String],
+    cand_duration: f64,
+    query_title: &str,
+    query_artist: &str,
+    actual_duration: f64,
+) -> bool {
+    let p_guess_song = norm(&clean_title(query_title));
+    let p_cand_song = norm(&clean_title(cand_title));
+    if p_guess_song.is_empty() || p_cand_song.is_empty() {
+        return false;
+    }
+    if p_guess_song != p_cand_song && !p_cand_song.starts_with(&p_guess_song) && !p_guess_song.starts_with(&p_cand_song) {
+        if !similar(&clean_title(query_title), &clean_title(cand_title)) {
+            return false;
+        }
+    }
+
+    let p_guess_by = norm(query_artist);
+    if !p_guess_by.is_empty() && !cand_artists.is_empty() {
+        let mut matched = false;
+        let cand_combined: String = cand_artists.iter().map(|a| norm(a)).collect();
+        for a in cand_artists {
+            let pa = norm(a);
+            if !pa.is_empty() && (p_guess_by.contains(&pa) || pa.contains(&p_guess_by)) {
+                matched = true;
+                break;
+            }
+        }
+        if !matched && !cand_combined.is_empty() {
+            if p_guess_by.contains(&cand_combined) || cand_combined.contains(&p_guess_by) {
+                matched = true;
+            }
+        }
+        if !matched {
+            let words: Vec<&str> = p_guess_by.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).collect();
+            for w in words {
+                if cand_combined.contains(w) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            return false;
+        }
+    }
+
+    if actual_duration > 20.0 && cand_duration > 20.0 {
+        let diff = (actual_duration - cand_duration).abs();
+        if diff > 8.0 {
+            return false;
+        }
+    }
+
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

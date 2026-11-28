@@ -20,9 +20,8 @@ use sha1::{Digest, Sha1};
 use crate::lrc::{add_gaps, build_from_timed_lines, lines_from_lrc, parse_yrc};
 use crate::text::is_placeholder;
 
-/// 4 — Яндекс в конце цепочки; 5 — заглушки NetEase «текста нет» пропускаются;
-/// 6 — LRCLIB: нечёткое название и разметка, с которой согласно большинство записей
-pub const CACHE_VERSION: u32 = 6;
+/// 6 — LRCLIB: нечёткое название и разметка; 7 — 12 провайдеров из PlasMusic Toolbar
+pub const CACHE_VERSION: u32 = 7;
 /// «Не найдено» перепроверяется через 6 часов
 pub const NOT_FOUND_TTL_SECS: u64 = 6 * 3600;
 /// Таймаут HTTP источников, с (2 повтора на 5xx/сеть с паузой 0,7·(n+1) с)
@@ -178,6 +177,23 @@ fn attempt<T>(errors: &mut Vec<String>, name: &str, r: Result<T, String>) -> Opt
     }
 }
 
+/// Все 13 поддерживаемых источников текстов (порядок по умолчанию из PlasMusic Toolbar + Яндекс)
+pub const ALL_PROVIDERS: &[&str] = &[
+    "BetterLyrics",
+    "lrc.red",
+    "BiniLyrics",
+    "LyricsPlus",
+    "BetterLyrics Portato",
+    "Unison",
+    "LRCLIB",
+    "Musixmatch",
+    "KuGou",
+    "NetEase",
+    "QQ Music",
+    "Deezer",
+    "Яндекс",
+];
+
 /// Источник текстов с дисковым кэшем.
 #[derive(Clone)]
 pub struct LyricsFetcher {
@@ -240,10 +256,24 @@ impl LyricsFetcher {
     /// ok — навсегда, not found — NOT_FOUND_TTL_SECS по mtime. Найденное проходит add_gaps(lines, duration).
     /// Результат с непустым details (источник ответил ошибкой) не кэшируется. Запись — через .part + rename.
     pub async fn fetch_cached(&self, query: &LyricsQuery, yandex: Option<YandexLrc>) -> LyricsResult {
+        self.fetch_cached_ordered(query, yandex, &[], &[]).await
+    }
+
+    /// Поиск с учётом порядка и включённых провайдеров
+    pub async fn fetch_cached_ordered(
+        &self,
+        query: &LyricsQuery,
+        yandex: Option<YandexLrc>,
+        order: &[String],
+        enabled: &[String],
+    ) -> LyricsResult {
         if let Some(cached) = self.read_cache(&query.track_id).await {
-            return cached;
+            let allowed = enabled.is_empty() || enabled.iter().any(|e| e.trim().eq_ignore_ascii_case(&cached.source));
+            if allowed {
+                return cached;
+            }
         }
-        let mut result = self.fetch(query, "", yandex).await;
+        let mut result = self.fetch_ordered(query, "", yandex, order, enabled).await;
         if result.ok {
             result.lines = add_gaps(std::mem::take(&mut result.lines), query.duration);
         }
@@ -256,84 +286,185 @@ impl LyricsFetcher {
         result
     }
 
-    /// Цепочка источников без кэша (fetch в lyrics_sources.py); mxm_user_token — пусто = анонимный токен.
+    /// Цепочка источников без кэша с порядком по умолчанию
     pub async fn fetch(&self, query: &LyricsQuery, mxm_user_token: &str, yandex: Option<YandexLrc>) -> LyricsResult {
+        self.fetch_ordered(query, mxm_user_token, yandex, &[], &[]).await
+    }
+
+    /// Цепочка источников без кэша с пользовательским порядком и списком включённых провайдеров
+    pub async fn fetch_ordered(
+        &self,
+        query: &LyricsQuery,
+        mxm_user_token: &str,
+        yandex: Option<YandexLrc>,
+        order: &[String],
+        enabled: &[String],
+    ) -> LyricsResult {
         let http = &self.http;
-        let duration = query.duration;
         let mut errors = Vec::new();
 
-        // 1. NetEase YRC (по словам)
-        let mut ne_data = None;
-        if let Some(song) = attempt(&mut errors, "netease-search", sources::ne_search(http, query).await).flatten() {
-            tracing::debug!("lyrics: netease match {} {}", song["id"], song["name"]);
-            let lyric = match song.get("id") {
-                Some(id) => sources::ne_lyric_by_id(http, &py_id(id)).await,
-                None => Err("'id'".to_owned()),
-            };
-            ne_data = attempt(&mut errors, "netease-lyric", lyric);
-            let yrc = ne_data.as_ref().and_then(|d| d.get("yrc")?.get("lyric")?.as_str()).unwrap_or("");
-            if !yrc.is_empty() {
-                let lines = parse_yrc(yrc);
-                let texts: Vec<String> = lines.iter().map(Line::text).collect();
-                if !lines.is_empty() && is_placeholder(texts.iter().map(String::as_str)) {
-                    tracing::debug!("lyrics: netease yrc: placeholder, skip");
-                } else if !lines.is_empty() {
-                    return LyricsResult::found("NetEase", "word", lines);
+        let mut provider_list: Vec<&str> = Vec::new();
+        for ord in order {
+            if let Some(&prov) = ALL_PROVIDERS.iter().find(|&&p| p.eq_ignore_ascii_case(ord.trim())) {
+                if !provider_list.contains(&prov) {
+                    provider_list.push(prov);
                 }
             }
         }
-
-        // 2. Musixmatch richsync (по словам) — заодно даёт построчный запасной вариант
-        let mut mxm_line = Vec::new();
-        let token = sources::mxm_token(http, &self.cache_dir, mxm_user_token).await;
-        let token = attempt(&mut errors, "musixmatch-token", token).flatten().filter(|t| !t.is_empty());
-        if let Some(token) = token {
-            match attempt(&mut errors, "musixmatch", sources::mxm_fetch(http, query, &token).await).flatten() {
-                Some(("word", lines)) => return LyricsResult::found("Musixmatch", "word", lines),
-                Some((_, lines)) => mxm_line = lines,
-                None => {}
+        for &prov in ALL_PROVIDERS {
+            if !provider_list.contains(&prov) {
+                provider_list.push(prov);
             }
         }
 
-        // 3. LRCLIB (по строкам, интерполяция)
-        let lrc = attempt(&mut errors, "lrclib", sources::lrclib_fetch(http, query).await).flatten();
-        if let Some(lrc) = lrc.filter(|l| !l.is_empty()) {
-            let lines = build_from_timed_lines(&lines_from_lrc(&lrc), duration);
-            if !lines.is_empty() {
-                return LyricsResult::found("LRCLIB", "line", lines);
+        for prov in provider_list {
+            if !enabled.is_empty() && !enabled.iter().any(|e| e.trim().eq_ignore_ascii_case(prov)) {
+                continue;
             }
-        }
-
-        // 4. Musixmatch subtitles
-        if !mxm_line.is_empty() {
-            return LyricsResult::found("Musixmatch", "line", mxm_line);
-        }
-
-        // 5. NetEase LRC
-        let ne_lrc = ne_data.as_ref().and_then(|d| d.get("lrc")?.get("lyric")?.as_str()).unwrap_or("");
-        if !ne_lrc.is_empty() {
-            let pairs = lines_from_lrc(ne_lrc);
-            if !is_placeholder(pairs.iter().map(|(_, t)| t.as_str())) {
-                let lines = build_from_timed_lines(&pairs, duration);
-                if !lines.is_empty() {
-                    return LyricsResult::found("NetEase", "line", lines);
-                }
-            }
-        }
-
-        // 6. Яндекс — последним: синхронизация у него грубее, но русскую музыку он знает почти всю
-        if let Some(yandex) = yandex {
-            let lrc = attempt(&mut errors, "yandex", yandex().await).flatten();
-            if let Some(lrc) = lrc.filter(|l| !l.is_empty()) {
-                let lines = build_from_timed_lines(&lines_from_lrc(&lrc), duration);
-                if !lines.is_empty() {
-                    return LyricsResult::found("Яндекс", "line", lines);
-                }
+            if let Some(res) = fetch_provider(prov, http, &self.cache_dir, query, mxm_user_token, &yandex, &mut errors).await {
+                return res;
             }
         }
 
         LyricsResult::not_found(errors)
     }
+}
+
+async fn fetch_provider(
+    name: &str,
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    query: &LyricsQuery,
+    mxm_user_token: &str,
+    yandex: &Option<YandexLrc>,
+    errors: &mut Vec<String>,
+) -> Option<LyricsResult> {
+    match name {
+        "BetterLyrics" => {
+            if let Some(lines) = attempt(errors, "betterlyrics", sources::betterlyrics_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("BetterLyrics", "word", lines));
+                }
+            }
+        }
+        "lrc.red" => {
+            if let Some((kind, lines)) = attempt(errors, "lrc.red", sources::lrcred_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("lrc.red", &kind, lines));
+                }
+            }
+        }
+        "BiniLyrics" => {
+            if let Some((kind, lines)) = attempt(errors, "binilyrics", sources::binilyrics_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("BiniLyrics", &kind, lines));
+                }
+            }
+        }
+        "LyricsPlus" => {
+            if let Some(lines) = attempt(errors, "lyricsplus", sources::lyricsplus_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("LyricsPlus", "word", lines));
+                }
+            }
+        }
+        "BetterLyrics Portato" => {
+            if let Some(lines) = attempt(errors, "portato", sources::portato_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("BetterLyrics Portato", "word", lines));
+                }
+            }
+        }
+        "Unison" => {
+            if let Some((kind, lines)) = attempt(errors, "unison", sources::unison_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("Unison", &kind, lines));
+                }
+            }
+        }
+        "LRCLIB" => {
+            let lrc = attempt(errors, "lrclib", sources::lrclib_fetch(http, query).await).flatten();
+            if let Some(lrc) = lrc.filter(|l| !l.is_empty()) {
+                let lines = build_from_timed_lines(&lines_from_lrc(&lrc), query.duration);
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("LRCLIB", "line", lines));
+                }
+            }
+        }
+        "Musixmatch" => {
+            let token = sources::mxm_token(http, cache_dir, mxm_user_token).await;
+            let token = attempt(errors, "musixmatch-token", token).flatten().filter(|t| !t.is_empty());
+            if let Some(token) = token {
+                if let Some((kind, lines)) = attempt(errors, "musixmatch", sources::mxm_fetch(http, query, &token).await).flatten() {
+                    if !lines.is_empty() {
+                        return Some(LyricsResult::found("Musixmatch", kind, lines));
+                    }
+                }
+            }
+        }
+        "KuGou" => {
+            if let Some(lines) = attempt(errors, "kugou", sources::kugou_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("KuGou", "line", lines));
+                }
+            }
+        }
+        "NetEase" => {
+            if let Some(song) = attempt(errors, "netease-search", sources::ne_search(http, query).await).flatten() {
+                let lyric = match song.get("id") {
+                    Some(id) => sources::ne_lyric_by_id(http, &py_id(id)).await,
+                    None => Err("'id'".to_owned()),
+                };
+                if let Some(ne_data) = attempt(errors, "netease-lyric", lyric) {
+                    let yrc = ne_data.get("yrc").and_then(|d| d.get("lyric")).and_then(|d| d.as_str()).unwrap_or("");
+                    if !yrc.is_empty() {
+                        let lines = parse_yrc(yrc);
+                        let texts: Vec<String> = lines.iter().map(Line::text).collect();
+                        if !lines.is_empty() && !is_placeholder(texts.iter().map(String::as_str)) {
+                            return Some(LyricsResult::found("NetEase", "word", lines));
+                        }
+                    }
+                    let lrc = ne_data.get("lrc").and_then(|d| d.get("lyric")).and_then(|d| d.as_str()).unwrap_or("");
+                    if !lrc.is_empty() {
+                        let pairs = lines_from_lrc(lrc);
+                        if !is_placeholder(pairs.iter().map(|(_, t)| t.as_str())) {
+                            let lines = build_from_timed_lines(&pairs, query.duration);
+                            if !lines.is_empty() {
+                                return Some(LyricsResult::found("NetEase", "line", lines));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "QQ Music" => {
+            if let Some(lines) = attempt(errors, "qqmusic", sources::qqmusic_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("QQ Music", "line", lines));
+                }
+            }
+        }
+        "Deezer" => {
+            if let Some(lines) = attempt(errors, "deezer", sources::deezer_fetch(http, query).await).flatten() {
+                if !lines.is_empty() {
+                    return Some(LyricsResult::found("Deezer", "line", lines));
+                }
+            }
+        }
+        "Яндекс" => {
+            if let Some(yandex) = yandex {
+                let lrc = attempt(errors, "yandex", yandex().await).flatten();
+                if let Some(lrc) = lrc.filter(|l| !l.is_empty()) {
+                    let lines = build_from_timed_lines(&lines_from_lrc(&lrc), query.duration);
+                    if !lines.is_empty() {
+                        return Some(LyricsResult::found("Яндекс", "line", lines));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 /// str(song["id"]) Python

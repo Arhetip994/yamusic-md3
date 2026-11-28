@@ -1,5 +1,6 @@
 package io.github.yaskorinov.yamusic.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInCubic
@@ -20,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -278,13 +280,30 @@ private fun Pill(
             Column(Modifier.weight(1f)) {
                 val error = state.error.takeIf { live }.orEmpty()
                 Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    error.ifEmpty { track.artists },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (error.isEmpty()) colors.onSurfaceVariant else colors.error,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (state.remoteDevice != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Symbol("devices", size = 14.dp, tint = colors.primary)
+                        Text(
+                            state.remoteDevice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Text(
+                        error.ifEmpty { track.artists },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (error.isEmpty()) colors.onSurfaceVariant else colors.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 WavyProgress(
                     value = { if (live) fraction(player.positionMs, state.durationMs) else 0f },
                     wavy = live && state.playing,
@@ -312,6 +331,7 @@ private fun Pill(
  * так что открытый текст остаётся открытым и после сворачивания плеера.
  * [onOpenPage] — перейти на страницу исполнителя или альбома (плеер при этом сворачивается).
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun NowPlaying(
     open: Boolean,
@@ -323,13 +343,27 @@ fun NowPlaying(
     onTab: (String) -> Unit,
     onClose: () -> Unit,
     onOpenPage: (String) -> Unit,
+    onOpenConnect: () -> Unit = {},
 ) {
     val reveal = remember { Animatable(0f) }
     var window by remember { mutableStateOf(Shapes.Cookie9) }
+    val scope = rememberCoroutineScope()
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    BackHandler(enabled = open) {
+        onClose()
+    }
+
     LaunchedEffect(open) {
-        if (open && reveal.value == 0f) window = WINDOW_SHAPES.random()
+        if (open && reveal.value == 0f) {
+            window = WINDOW_SHAPES.random()
+            dragOffsetY = 0f
+        }
         // кривые — у каждой фазы свои, см. ниже
         reveal.animateTo(if (open) 1f else 0f, tween(if (open) 820 else 620, easing = LinearEasing))
+        if (!open) {
+            dragOffsetY = 0f
+        }
     }
     val visible by remember { derivedStateOf { reveal.value > 0f } }
     val track = state.track
@@ -338,11 +372,17 @@ fun NowPlaying(
     val colors = MaterialTheme.colorScheme
     val theme = LocalTheme.current
     val path = remember { Path() }
+    val density = LocalDensity.current
+    val dismissThreshold = with(density) { 110.dp.toPx() }
+
     Box(
         Modifier
             .fillMaxSize()
             // в самом конце сворачивания содержимое гаснет — без «обрубка» в крошечной фигуре
-            .graphicsLayer { alpha = min(1f, reveal.value / 0.12f) }
+            .graphicsLayer {
+                alpha = min(1f, reveal.value / 0.12f)
+                translationY = dragOffsetY
+            }
             .drawWithContent {
                 val r = reveal.value
                 if (r >= 1f) return@drawWithContent drawContent()
@@ -357,6 +397,38 @@ fun NowPlaying(
                 path.outline(window.radii, window.radii, 0f, Size(d, d), 240 * e1 + 50 * e2, center = at)
                 clipPath(path) { this@drawWithContent.drawContent() }
             }
+            .pointerInput(open) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        // Разрешаем тянуть только вниз
+                        dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                    },
+                    onDragEnd = {
+                        if (dragOffsetY > dismissThreshold) {
+                            scope.launch {
+                                animate(dragOffsetY, 800f, animationSpec = tween(180)) { v, _ ->
+                                    dragOffsetY = v
+                                }
+                                onClose()
+                            }
+                        } else {
+                            scope.launch {
+                                animate(dragOffsetY, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f)) { v, _ ->
+                                    dragOffsetY = v
+                                }
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            animate(dragOffsetY, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f)) { v, _ ->
+                                dragOffsetY = v
+                            }
+                        }
+                    }
+                )
+            }
             .pointerInput(Unit) { detectTapGestures { } } // не пропускать нажатия к приложению под плеером
             .background(colors.surface),
     ) {
@@ -370,8 +442,17 @@ fun NowPlaying(
 
         val shift = with(LocalDensity.current) { 80.dp.roundToPx() }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // Ручка свайпа вниз (MD3 Drag handle pill)
+            Box(
+                Modifier
+                    .padding(top = 8.dp, bottom = 4.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(colors.onSurfaceVariant.copy(alpha = 0.4f))
+            )
+
             // Свернуть + переключатель текст/очередь: повторное нажатие возвращает обложку
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalIconButton(onClick = onClose) { Symbol("keyboard_arrow_down") }
                 Spacer(Modifier.weight(1f))
                 Segments(
@@ -379,6 +460,11 @@ fun NowPlaying(
                     selected = TABS.indexOf(tab),
                     onSelect = { onTab(if (tab == TABS[it]) "" else TABS[it]) },
                 )
+                Spacer(Modifier.width(8.dp))
+                val isConn = app.connect.isConnected
+                FilledTonalIconButton(onClick = onOpenConnect) {
+                    Symbol("devices", tint = if (isConn) colors.primary else colors.onSurfaceVariant)
+                }
             }
             // Смена вкладки — shared axis X: текст слева, очередь справа
             AnimatedContent(
@@ -415,13 +501,72 @@ fun NowPlaying(
             }
             Seek(state, app.player)
             Controls(state, app.player)
-            // Не рекомендовать · лайк
-            Row(Modifier.padding(top = 4.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+
+            if (state.remoteDevice != null) {
+                Surface(
+                    onClick = onOpenConnect,
+                    shape = CircleShape,
+                    color = colors.primaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Symbol("devices", size = 16.dp, tint = colors.primary)
+                        Text(
+                            "Играет на ${state.remoteDevice}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
+            // Действия с треком: не рекомендовать, скачать, лайк, волна по треку, меню
+            val doneDownloads by app.downloads.done.collectAsStateWithLifecycle()
+            val pendingDownloads by app.downloads.pending.collectAsStateWithLifecycle()
+            val isDownloaded = track.id in doneDownloads
+            val isPending = pendingDownloads.any { it.id == track.id }
+            val menu = LocalTrackMenu.current
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 IconButton(onClick = {
                     app.library.dislike(track)
                     app.player.next()
                 }) { Symbol("thumb_down", tint = colors.onSurfaceVariant) }
+
                 LikeButton(track, app.library)
+
+                IconButton(onClick = {
+                    if (isDownloaded || isPending) {
+                        app.downloads.remove(listOf(track.id))
+                    } else {
+                        app.downloads.enqueue(listOf(track))
+                    }
+                }) {
+                    when {
+                        isDownloaded -> Symbol("download_done", tint = colors.primary, filled = true)
+                        isPending -> LoadingIndicator(Modifier.size(20.dp), color = colors.primary)
+                        else -> Symbol("download", tint = colors.onSurfaceVariant)
+                    }
+                }
+
+                IconButton(onClick = {
+                    app.wave.playStation("track:${track.id}")
+                }) {
+                    Symbol("radio", tint = if (state.wave) colors.primary else colors.onSurfaceVariant, filled = state.wave)
+                }
+
+                IconButton(onClick = { menu(track) }) {
+                    Symbol("more_vert", tint = colors.onSurfaceVariant)
+                }
             }
         }
     }

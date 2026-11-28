@@ -12,6 +12,7 @@ Item {
     // режимы, громкость и панели — в полноэкранном плеере
     property bool compact: false
     signal openNowPlaying(point coverCenter)   // центр обложки в координатах окна — отсюда растёт блоб
+    signal openConnect()
 
     implicitHeight: 72
 
@@ -232,6 +233,16 @@ Item {
             }
         } }
         Fold { shown: !root.compact; Item { width: 8; height: 8 } }
+
+        // YaMusic Connect
+        IconButton {
+            icon: "devices"
+            checkable: true
+            autoToggle: false
+            checked: Connect.connected
+            iconColor: Connect.connected ? Theme.primary : Theme.fgSurface
+            onClicked: root.openConnect()
+        }
 
         // Панели и громкость
         Fold { shown: !root.compact; IconButton {

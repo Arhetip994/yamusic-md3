@@ -114,6 +114,18 @@ class YandexApi(private val http: OkHttpClient) {
     suspend fun playlists(uid: String): List<Playlist> =
         call(ListSerializer(PlaylistDto.serializer()), request("/users/$uid/playlists/list")).map { it.toPlaylist() }
 
+    suspend fun likedArtists(uid: String): List<Artist> {
+        val items = call(ListSerializer(LikedArtistItemDto.serializer()), request("/users/$uid/likes/artists"))
+        return items.mapNotNull { item ->
+            val art = item.artist
+            if (art != null && art.name.isNotEmpty()) {
+                art.toArtist()
+            } else if (item.id.isNotEmpty()) {
+                Artist(id = item.id, name = "", coverUri = "")
+            } else null
+        }
+    }
+
     suspend fun playlistTracks(uid: String, kind: String): List<Track> {
         val items = call(PlaylistDto.serializer(), request("/users/$uid/playlists/$kind")).tracks
         // Обычно треки приходят целиком; каких нет — дозапрашиваем порциями, сохраняя порядок

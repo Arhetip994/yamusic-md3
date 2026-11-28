@@ -85,8 +85,27 @@ class Settings(context: Context) {
     /** Скачивать треки только по безлимитной сети (Wi-Fi). */
     val downloadOnWifiOnly = bool("downloadOnWifiOnly", true)
 
+    /** Автоматически скачивать играющий трек, если он уже в избранном («Мне нравится»). */
+    val autoDownloadLikedOnPlay = bool("autoDownloadLikedOnPlay", true)
+
+    /** Автоматически скачивать трек при добавлении в «Мне нравится» (лайке). */
+    val autoDownloadOnLike = bool("autoDownloadOnLike", true)
+
+    /** Исключать треки, сгенерированные искусственным интеллектом / нейросетями (Suno, Udio и др.). */
+    val excludeAiTracks = bool("excludeAiTracks", true)
+
+    /** Порядок провайдеров текстов через запятую. */
+    val lyricsProvidersOrder = string("lyricsProvidersOrder", DEFAULT_LYRICS_ORDER)
+
+    /** Включённые провайдеры текстов через запятую. */
+    val enabledLyricsProviders = string("enabledLyricsProviders", DEFAULT_LYRICS_ORDER)
+
     /** Выбранные настройки волны: сиды через запятую. */
     val waveSeeds = string("waveSeeds", "")
+
+    companion object {
+        const val DEFAULT_LYRICS_ORDER = "BetterLyrics,lrc.red,BiniLyrics,LyricsPlus,BetterLyrics Portato,Unison,LRCLIB,Musixmatch,KuGou,NetEase,QQ Music,Deezer,Яндекс"
+    }
 
     /**
      * Для проверок на настоящем аккаунте: не писать в историю и не слать обратную связь волне.

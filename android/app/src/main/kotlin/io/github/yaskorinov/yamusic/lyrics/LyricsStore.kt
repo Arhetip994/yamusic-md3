@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import io.github.yaskorinov.yamusic.api.Track
 import io.github.yaskorinov.yamusic.api.YandexApi
+import io.github.yaskorinov.yamusic.data.Settings
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -34,6 +35,7 @@ class LyricsStore(
     private val scope: CoroutineScope,
     private val api: YandexApi,
     http: OkHttpClient,
+    private val settings: Settings,
     context: Context,
 ) {
     private val _state = MutableStateFlow<LyricsState>(LyricsState.Idle)
@@ -43,12 +45,21 @@ class LyricsStore(
     private val prefs = context.getSharedPreferences("lyrics", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
     private val sources = LyricsSources(
-        // Источников шесть, и зависший не должен держать остальные: на запрос — не больше 8 секунд
-        http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build(),
+        // Фаллбек: если провайдер не ответил за 8 секунд — переключаемся на следующий
+        http.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build(),
         loadMxmToken = { if (prefs.contains("mxmExpires")) prefs.getString("mxmToken", null) to prefs.getLong("mxmExpires", 0) else null },
         saveMxmToken = { token, expires -> prefs.edit().putString("mxmToken", token).putLong("mxmExpires", expires).apply() },
     )
     private var job: Job? = null
+
+    fun clearCache() {
+        dir.listFiles()?.forEach { it.delete() }
+        _state.value = LyricsState.Idle
+    }
 
     fun request(track: Track) {
         val current = _state.value
@@ -82,7 +93,9 @@ class LyricsStore(
             // кэша нет или он испорчен — ищем заново
         }
         val title = if (track.version.isEmpty()) track.title else "${track.title} (${track.version})"
-        val found = sources.fetch(title, track.artists, track.album, track.durationMs / 1000f) {
+        val order = settings.lyricsProvidersOrder.value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val enabled = settings.enabledLyricsProviders.value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val found = sources.fetch(title, track.artists, track.album, track.durationMs / 1000f, order, enabled) {
             runBlocking { api.lyricsLrc(track.id) }
         }
         val lyrics = found.lyrics?.let { Lyrics(it.source, it.kind, addGaps(it.lines)) }

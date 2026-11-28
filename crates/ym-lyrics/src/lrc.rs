@@ -11,6 +11,12 @@ static LRC_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([0-9]+):([0-9
 static LRC_WORD_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[0-9]+:[0-9]+(?:[.:][0-9]+)?>").unwrap());
 static YRC_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[([0-9]+),([0-9]+)\](.*)$").unwrap());
 static YRC_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([0-9]+),([0-9]+),[0-9]+\)([^(]*)").unwrap());
+static TTML_P: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<p\s+[^>]*?begin="([^"]+)"(?:[^>]*?end="([^"]+)")?[^>]*?>(.*?)</p>"#).unwrap());
+static TTML_SPAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<span\s+[^>]*?begin="([^"]+)"(?:[^>]*?end="([^"]+)")?[^>]*?>(.*?)</span>"#).unwrap());
+static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<[^>]+>"#).unwrap());
+static QRC_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\[([0-9]+),([0-9]+)\](.*)"#).unwrap());
+static QRC_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([^\(\)]*)\(([0-9]+),([0-9]+)\)"#).unwrap());
+static QRC_CONTENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)LyricContent\s*=\s*"([^"]*)""#).unwrap());
 
 /// round(x, 3) Python: точное десятичное округление (половина — к чётному), а не (x·1000).round()/1000
 pub fn round3(x: f64) -> f64 {
@@ -163,6 +169,203 @@ pub fn parse_yrc(yrc: &str) -> Vec<Line> {
         let e = round3((ls + ld).max(last.e));
         lines.push(Line::Words { t: round3(ls), e, w: words, i: false });
     }
+    lines
+}
+
+pub fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#x27;", "'")
+}
+
+pub fn parse_ttml_time(s: &str) -> f64 {
+    let s = s.trim();
+    if s.is_empty() {
+        return 0.0;
+    }
+    if let Some(rest) = s.strip_suffix("ms") {
+        return rest.trim().parse::<f64>().unwrap_or(0.0) / 1000.0;
+    }
+    let s = s.strip_suffix('s').unwrap_or(s).trim();
+    let parts: Vec<&str> = s.split(':').collect();
+    match parts.len() {
+        1 => parts[0].parse().unwrap_or(0.0),
+        2 => {
+            let m: f64 = parts[0].parse().unwrap_or(0.0);
+            let sec: f64 = parts[1].parse().unwrap_or(0.0);
+            m * 60.0 + sec
+        }
+        3 => {
+            let h: f64 = parts[0].parse().unwrap_or(0.0);
+            let m: f64 = parts[1].parse().unwrap_or(0.0);
+            let sec: f64 = parts[2].parse().unwrap_or(0.0);
+            h * 3600.0 + m * 60.0 + sec
+        }
+        _ => 0.0,
+    }
+}
+
+pub fn parse_ttml(ttml: &str) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for cap in TTML_P.captures_iter(ttml) {
+        let line_start = parse_ttml_time(&cap[1]);
+        let line_end = cap.get(2).map(|m| parse_ttml_time(m.as_str())).unwrap_or(0.0);
+        let p_content = &cap[3];
+
+        let mut words = Vec::new();
+        for scap in TTML_SPAN.captures_iter(p_content) {
+            let w_start = parse_ttml_time(&scap[1]);
+            let w_end = scap.get(2).map(|m| parse_ttml_time(m.as_str())).unwrap_or(w_start + 0.35);
+            let raw_text = HTML_TAG.replace_all(&scap[3], "");
+            let text = decode_entities(&raw_text).trim().to_string();
+            if !text.is_empty() {
+                words.push(Word {
+                    x: format!("{text} "),
+                    s: round3(w_start),
+                    e: round3(w_end),
+                    p: None,
+                });
+            }
+        }
+
+        if !words.is_empty() {
+            if let Some(last) = words.last_mut() {
+                last.x = last.x.trim_end().to_string();
+            }
+            let full_text: String = words.iter().map(|w| w.x.as_str()).collect();
+            if is_meta_line(&full_text) {
+                continue;
+            }
+            let end = if line_end > line_start {
+                line_end
+            } else {
+                words.last().map(|w| w.e).unwrap_or(line_start + 3.0)
+            };
+            lines.push(Line::Words {
+                t: round3(line_start),
+                e: round3(end),
+                w: words,
+                i: false,
+            });
+        } else {
+            let plain_text = decode_entities(&HTML_TAG.replace_all(p_content, "")).trim().to_string();
+            if !plain_text.is_empty() && !is_meta_line(&plain_text) {
+                let end = if line_end > line_start { line_end } else { line_start + 3.0 };
+                let w = interpolate_words(&plain_text, line_start, end);
+                lines.push(Line::Words {
+                    t: round3(line_start),
+                    e: round3(end),
+                    w,
+                    i: true,
+                });
+            }
+        }
+    }
+    lines.sort_by(|a, b| a.start().total_cmp(&b.start()));
+    lines
+}
+
+pub fn parse_qrc(qrc: &str) -> Vec<Line> {
+    let raw = if let Some(m) = QRC_CONTENT.captures(qrc) {
+        decode_entities(&m[1])
+    } else {
+        decode_entities(qrc)
+    };
+
+    let mut lines = Vec::new();
+    for cap in QRC_LINE.captures_iter(&raw) {
+        let (Ok(line_start_ms), Ok(line_dur_ms)) = (cap[1].parse::<u64>(), cap[2].parse::<u64>()) else { continue };
+        let line_start = line_start_ms as f64 / 1000.0;
+        let line_end = (line_start_ms + line_dur_ms) as f64 / 1000.0;
+        let body = &cap[3];
+
+        let mut words = Vec::new();
+        for wcap in QRC_WORD.captures_iter(body) {
+            let text = wcap[1].trim().to_string();
+            let (Ok(w_start_ms), Ok(w_dur_ms)) = (wcap[2].parse::<u64>(), wcap[3].parse::<u64>()) else { continue };
+            if !text.is_empty() {
+                let ws = w_start_ms as f64 / 1000.0;
+                let we = ws + (w_dur_ms as f64 / 1000.0).max(0.12);
+                words.push(Word {
+                    x: format!("{text} "),
+                    s: round3(ws),
+                    e: round3(we),
+                    p: None,
+                });
+            }
+        }
+
+        if !words.is_empty() {
+            if let Some(last) = words.last_mut() {
+                last.x = last.x.trim_end().to_string();
+            }
+            let text: String = words.iter().map(|w| w.x.as_str()).collect();
+            if !is_meta_line(&text) {
+                lines.push(Line::Words {
+                    t: round3(line_start),
+                    e: round3(line_end.max(words.last().map(|w| w.e).unwrap_or(line_end))),
+                    w: words,
+                    i: false,
+                });
+            }
+        }
+    }
+    lines.sort_by(|a, b| a.start().total_cmp(&b.start()));
+    lines
+}
+
+pub fn parse_lyricsplus(value: &serde_json::Value) -> Vec<Line> {
+    let Some(arr) = value.as_array() else { return Vec::new() };
+    let mut lines = Vec::new();
+    for item in arr {
+        let Some(line_time_ms) = item.get("time").and_then(|v| v.as_f64()) else { continue };
+        let line_start = line_time_ms / 1000.0;
+
+        let mut syllables: Vec<(String, f64, f64)> = Vec::new();
+        if let Some(syl_arr) = item.get("syllabus").and_then(|v| v.as_array()) {
+            for s in syl_arr {
+                if let (Some(text), Some(t_ms)) = (s.get("text").and_then(|v| v.as_str()), s.get("time").and_then(|v| v.as_f64())) {
+                    let dur_ms = s.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let st = t_ms / 1000.0;
+                    let et = st + (dur_ms / 1000.0).max(0.12);
+                    syllables.push((text.to_string(), round3(st), round3(et)));
+                }
+            }
+        }
+
+        if !syllables.is_empty() {
+            let words = group_syllables(&syllables);
+            if !words.is_empty() {
+                let full_text: String = words.iter().map(|w| w.x.as_str()).collect();
+                if !is_meta_line(&full_text) {
+                    let end = words.last().map(|w| w.e).unwrap_or(line_start + 3.0);
+                    lines.push(Line::Words {
+                        t: round3(line_start),
+                        e: round3(end),
+                        w: words,
+                        i: false,
+                    });
+                }
+            }
+        } else if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+            let text = text.trim();
+            if !text.is_empty() && !is_meta_line(text) {
+                let end = line_start + 3.0;
+                let words = interpolate_words(text, line_start, end);
+                lines.push(Line::Words {
+                    t: round3(line_start),
+                    e: round3(end),
+                    w: words,
+                    i: true,
+                });
+            }
+        }
+    }
+    lines.sort_by(|a, b| a.start().total_cmp(&b.start()));
     lines
 }
 

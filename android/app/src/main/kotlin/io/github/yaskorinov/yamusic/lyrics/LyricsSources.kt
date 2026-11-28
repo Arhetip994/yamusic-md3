@@ -19,8 +19,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 // Источники синхронного текста — перенос lyrics_sources.py десктопного клиента (а тот — из плагина
 // Word Lyrics того же автора). Цепочка: NetEase YRC (по словам) → Musixmatch richsync (по словам) →
@@ -54,7 +56,15 @@ class LyricsSources(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun fetch(title: String, artist: String, album: String, duration: Float, yandexLrc: () -> String?): LyricsResult {
+    fun fetch(
+        title: String,
+        artist: String,
+        album: String,
+        duration: Float,
+        order: List<String> = emptyList(),
+        enabled: Set<String> = emptySet(),
+        yandexLrc: () -> String?,
+    ): LyricsResult {
         val errors = ArrayList<String>()
         fun <T> attempt(name: String, block: () -> T?): T? = try {
             block()
@@ -63,52 +73,104 @@ class LyricsSources(
             null
         }
 
-        // 1. NetEase YRC (по словам)
-        val neSong = attempt("netease-search") { neSearch(title, artist, duration) }
+        val effectiveOrder = if (order.isNotEmpty()) order else listOf(
+            "BetterLyrics", "lrc.red", "BiniLyrics", "LyricsPlus", "BetterLyrics Portato",
+            "Unison", "LRCLIB", "Musixmatch", "KuGou", "NetEase", "QQ Music", "Deezer", "Яндекс"
+        )
+        val effectiveEnabled = if (enabled.isNotEmpty()) enabled.map { it.lowercase() }.toSet() else effectiveOrder.map { it.lowercase() }.toSet()
+
         var neData: JsonObject? = null
-        if (neSong != null) {
-            neData = attempt("netease-lyric") { neLyric(neSong) }
-            val yrc = neData.obj("yrc").text("lyric")
-            if (yrc.isNotEmpty()) {
-                val lines = parseYrc(yrc)
-                if (lines.isNotEmpty() && !isPlaceholder(lines.map { line -> line.words.joinToString("") { it.text } })) {
-                    return LyricsResult(Lyrics("NetEase", "word", lines), errors)
+        var mxmToken: String? = null
+
+        for (provider in effectiveOrder) {
+            if (!effectiveEnabled.contains(provider.lowercase())) continue
+
+            when (provider.lowercase()) {
+                "betterlyrics" -> {
+                    val bl = attempt("betterlyrics") { betterlyricsFetch(title, artist, duration) }
+                    if (!bl.isNullOrEmpty()) return LyricsResult(Lyrics("BetterLyrics", "word", bl), errors)
+                }
+                "lrc.red" -> {
+                    val lrcred = attempt("lrc.red") { lrcredFetch(title, artist, duration) }
+                    if (lrcred != null && lrcred.second.isNotEmpty()) return LyricsResult(Lyrics("lrc.red", lrcred.first, lrcred.second), errors)
+                }
+                "binilyrics" -> {
+                    val bini = attempt("binilyrics") { binilyricsFetch(title, artist, duration) }
+                    if (bini != null && bini.second.isNotEmpty()) return LyricsResult(Lyrics("BiniLyrics", bini.first, bini.second), errors)
+                }
+                "lyricsplus" -> {
+                    val lp = attempt("lyricsplus") { lyricsplusFetch(title, artist, duration) }
+                    if (!lp.isNullOrEmpty()) return LyricsResult(Lyrics("LyricsPlus", "word", lp), errors)
+                }
+                "betterlyrics portato" -> {
+                    val portato = attempt("portato") { portatoFetch(title, artist, duration) }
+                    if (!portato.isNullOrEmpty()) return LyricsResult(Lyrics("BetterLyrics Portato", "word", portato), errors)
+                }
+                "unison" -> {
+                    val uni = attempt("unison") { unisonFetch(title, artist, duration) }
+                    if (uni != null && uni.second.isNotEmpty()) return LyricsResult(Lyrics("Unison", uni.first, uni.second), errors)
+                }
+                "lrclib" -> {
+                    val lrc = attempt("lrclib") { lrclibFetch(title, artist, album, duration) }
+                    if (lrc != null) {
+                        val lines = buildFromTimedLines(linesFromLrc(lrc), duration)
+                        if (lines.isNotEmpty()) return LyricsResult(Lyrics("LRCLIB", "line", lines), errors)
+                    }
+                }
+                "musixmatch" -> {
+                    if (mxmToken == null) {
+                        mxmToken = attempt("musixmatch-token") { mxmToken() }
+                    }
+                    if (mxmToken != null) {
+                        val found = attempt("musixmatch") { mxmFetch(title, artist, duration, mxmToken!!) }
+                        if (found != null && found.second.isNotEmpty()) {
+                            return LyricsResult(Lyrics("Musixmatch", found.first, found.second), errors)
+                        }
+                    }
+                }
+                "kugou" -> {
+                    val kg = attempt("kugou") { kugouFetch(title, artist, duration) }
+                    if (!kg.isNullOrEmpty()) return LyricsResult(Lyrics("KuGou", "line", kg), errors)
+                }
+                "netease" -> {
+                    if (neData == null) {
+                        val neSong = attempt("netease-search") { neSearch(title, artist, duration) }
+                        if (neSong != null) {
+                            neData = attempt("netease-lyric") { neLyric(neSong) }
+                        }
+                    }
+                    if (neData != null) {
+                        val yrc = neData.obj("yrc").text("lyric")
+                        if (yrc.isNotEmpty()) {
+                            val lines = parseYrc(yrc)
+                            if (lines.isNotEmpty() && !isPlaceholder(lines.map { line -> line.words.joinToString("") { it.text } })) {
+                                return LyricsResult(Lyrics("NetEase", "word", lines), errors)
+                            }
+                        }
+                        val neLrc = neData.obj("lrc").text("lyric")
+                        if (neLrc.isNotEmpty()) {
+                            val pairs = linesFromLrc(neLrc)
+                            val lines = if (isPlaceholder(pairs.map { it.second })) emptyList() else buildFromTimedLines(pairs, duration)
+                            if (lines.isNotEmpty()) return LyricsResult(Lyrics("NetEase", "line", lines), errors)
+                        }
+                    }
+                }
+                "qq music" -> {
+                    val qq = attempt("qqmusic") { qqmusicFetch(title, artist, duration) }
+                    if (!qq.isNullOrEmpty()) return LyricsResult(Lyrics("QQ Music", "line", qq), errors)
+                }
+                "deezer" -> {
+                    val dz = attempt("deezer") { deezerFetch(title, artist, duration) }
+                    if (!dz.isNullOrEmpty()) return LyricsResult(Lyrics("Deezer", "line", dz), errors)
+                }
+                "яндекс" -> {
+                    val yandex = attempt("yandex", yandexLrc)
+                    if (yandex != null) {
+                        val lines = buildFromTimedLines(linesFromLrc(yandex), duration)
+                        if (lines.isNotEmpty()) return LyricsResult(Lyrics("Яндекс", "line", lines), errors)
+                    }
                 }
             }
-        }
-
-        // 2. Musixmatch richsync (по словам) — заодно даёт построчный запасной вариант
-        var mxmLines: List<LyricLine>? = null
-        val token = attempt("musixmatch-token") { mxmToken() }
-        if (token != null) {
-            val found = attempt("musixmatch") { mxmFetch(title, artist, duration, token) }
-            if (found != null && found.first == "word") return LyricsResult(Lyrics("Musixmatch", "word", found.second), errors)
-            mxmLines = found?.second
-        }
-
-        // 3. LRCLIB (по строкам)
-        val lrc = attempt("lrclib") { lrclibFetch(title, artist, album, duration) }
-        if (lrc != null) {
-            val lines = buildFromTimedLines(linesFromLrc(lrc), duration)
-            if (lines.isNotEmpty()) return LyricsResult(Lyrics("LRCLIB", "line", lines), errors)
-        }
-
-        // 4. Musixmatch subtitles
-        if (!mxmLines.isNullOrEmpty()) return LyricsResult(Lyrics("Musixmatch", "line", mxmLines), errors)
-
-        // 5. NetEase LRC
-        val neLrc = neData.obj("lrc").text("lyric")
-        if (neLrc.isNotEmpty()) {
-            val pairs = linesFromLrc(neLrc)
-            val lines = if (isPlaceholder(pairs.map { it.second })) emptyList() else buildFromTimedLines(pairs, duration)
-            if (lines.isNotEmpty()) return LyricsResult(Lyrics("NetEase", "line", lines), errors)
-        }
-
-        // 6. Яндекс — последним: синхронизация у него грубее, но русскую музыку он знает почти всю
-        val yandex = attempt("yandex", yandexLrc)
-        if (yandex != null) {
-            val lines = buildFromTimedLines(linesFromLrc(yandex), duration)
-            if (lines.isNotEmpty()) return LyricsResult(Lyrics("Яндекс", "line", lines), errors)
         }
         return LyricsResult(null, errors)
     }
@@ -315,9 +377,362 @@ class LyricsSources(
         return null
     }
 
+    private fun betterlyricsFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
+        val q = cleanTitle(title)
+        val a = primaryArtist(artist)
+        val url = "https://lyrics.boidu.dev/get?title=${encodeUrl(q)}&artist=${encodeUrl(a)}&duration=${duration.roundToInt()}"
+        val resp = get(url)
+        if (resp.contains("<tt") || resp.contains("<p")) {
+            val lines = parseTtml(resp)
+            if (lines.isNotEmpty()) return lines
+        }
+        return null
+    }
+
+    private fun lrcredFetch(title: String, artist: String, duration: Float): Pair<String, List<LyricLine>>? {
+        val q = cleanTitle(title)
+        val a = primaryArtist(artist)
+        val url = "https://api.lrc.red/lyrics?title=${encodeUrl(q)}&artist=${encodeUrl(a)}"
+        val resp = get(url)
+        val root = try { json.parseToJsonElement(resp) as? JsonObject } catch (_: Exception) { null } ?: return null
+        val ttml = root.text("ttml")
+        if (ttml.isNotEmpty()) {
+            val lines = parseTtml(ttml)
+            if (lines.isNotEmpty()) return "word" to lines
+        }
+        val lrc = root.text("syncedLyrics")
+        if (lrc.isNotEmpty()) {
+            val lines = buildFromTimedLines(linesFromLrc(lrc), duration)
+            if (lines.isNotEmpty()) return "line" to lines
+        }
+        return null
+    }
+
+    private fun binilyricsFetch(title: String, artist: String, duration: Float): Pair<String, List<LyricLine>>? {
+        val q = cleanTitle(title)
+        val a = primaryArtist(artist)
+        val url = "https://binimum.org/lyrics/search?title=${encodeUrl(q)}&artist=${encodeUrl(a)}"
+        val resp = get(url)
+        if (resp.contains("<tt") || resp.contains("<p")) {
+            val lines = parseTtml(resp)
+            if (lines.isNotEmpty()) return "word" to lines
+        }
+        val root = try { json.parseToJsonElement(resp) as? JsonObject } catch (_: Exception) { null }
+        val lrc = root?.text("syncedLyrics") ?: ""
+        if (lrc.isNotEmpty()) {
+            val lines = buildFromTimedLines(linesFromLrc(lrc), duration)
+            if (lines.isNotEmpty()) return "line" to lines
+        }
+        return null
+    }
+
+    private fun kugouFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
+        val q = cleanTitle(title)
+        val a = primaryArtist(artist)
+        val durMs = (duration * 1000).roundToInt()
+        val searchUrl = "http://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeUrl("$q $a")}&duration=$durMs&hash="
+        val searchResp = get(searchUrl)
+        val searchObj = try { json.parseToJsonElement(searchResp) as? JsonObject } catch (_: Exception) { null } ?: return null
+        val candidates = searchObj.list("candidates")
+        if (candidates.isEmpty()) return null
+        val first = candidates[0] as? JsonObject ?: return null
+        val id = first.text("id")
+        val accesskey = first.text("accesskey")
+        if (id.isEmpty() || accesskey.isEmpty()) return null
+        val downloadUrl = "http://lyrics.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$accesskey&fmt=lrc&charset=utf8"
+        val dlResp = get(downloadUrl)
+        val dlObj = try { json.parseToJsonElement(dlResp) as? JsonObject } catch (_: Exception) { null } ?: return null
+        val contentBase64 = dlObj.text("content")
+        if (contentBase64.isEmpty()) return null
+        val lrcText = String(android.util.Base64.decode(contentBase64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+        val lines = buildFromTimedLines(linesFromLrc(lrcText), duration)
+        return lines.ifEmpty { null }
+    }
+
+    private fun qqmusicFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
+        val q = cleanTitle(title)
+        val a = primaryArtist(artist)
+        val searchUrl = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=${encodeUrl("$q $a")}"
+        val searchResp = get(searchUrl, mapOf("Referer" to "https://y.qq.com"))
+        val root = try { json.parseToJsonElement(searchResp) as? JsonObject } catch (_: Exception) { null } ?: return null
+        val songList = root.obj("data").obj("song").list("itemlist")
+        if (songList.isEmpty()) return null
+        val mid = songList[0].text("mid")
+        if (mid.isEmpty()) return null
+        val lyricUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=$mid&format=json&nobase64=1"
+        val lyricResp = get(lyricUrl, mapOf("Referer" to "https://y.qq.com"))
+        val lrcObj = try { json.parseToJsonElement(lyricResp) as? JsonObject } catch (_: Exception) { null } ?: return null
+        val lrc = lrcObj.text("lyric")
+        if (lrc.isEmpty()) return null
+        val lines = buildFromTimedLines(linesFromLrc(lrc), duration)
+        return lines.ifEmpty { null }
+    }
+
+    private fun lyricsplusFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
+        val clean = cleanTitle(title)
+        val art = primaryArtist(artist)
+        val d = duration.roundToInt().toString()
+        val mirrors = listOf("https://lyricsplus.prjktla.my.id", "https://lyricsplus.binimum.org")
+        for (base in mirrors) {
+            try {
+                val jsonEl = getJson(
+                    url("$base/v2/lyrics/get", mapOf("title" to clean, "artist" to art, "duration" to d)),
+                    mapOf("User-Agent" to "PlasmusicLyrics/1.0"),
+                )
+                val arr = (jsonEl as? JsonObject)?.get("lyrics") as? JsonArray ?: continue
+                val lines = parseLyricsplus(arr)
+                if (lines.isNotEmpty()) return lines
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun round3(v: Float): Float = (v * 1000f).roundToInt() / 1000f
+
+    private fun parseLyricsplus(arr: JsonArray): List<LyricLine> {
+        val lines = ArrayList<LyricLine>()
+        for (elem in arr) {
+            val obj = elem as? JsonObject ?: continue
+            val lineTimeMs = obj.number("time")
+            val lineStart = lineTimeMs / 1000f
+            val syllables = ArrayList<Syllable>()
+            for (s in obj.list("syllabus")) {
+                val text = s.text("text")
+                val tMs = s.number("time")
+                val durMs = s.number("duration")
+                if (text.isNotEmpty()) {
+                    val st = tMs / 1000f
+                    val et = st + max(0.12f, durMs / 1000f)
+                    syllables.add(Syllable(text, round3(st), round3(et)))
+                }
+            }
+            if (syllables.isNotEmpty()) {
+                val words = groupSyllables(syllables)
+                if (words.isNotEmpty()) {
+                    val fullText = words.joinToString("") { it.text }
+                    if (!isPlaceholder(listOf(fullText))) {
+                        val end = words.lastOrNull()?.end ?: (lineStart + 3f)
+                        lines.add(LyricLine(round3(lineStart), round3(end), words))
+                    }
+                }
+            } else {
+                val text = obj.text("text").trim()
+                if (text.isNotEmpty() && !isPlaceholder(listOf(text))) {
+                    lines.add(LyricLine(round3(lineStart), round3(lineStart + 3f), listOf(LyricWord(text, round3(lineStart), round3(lineStart + 3f)))))
+                }
+            }
+        }
+        return lines
+    }
+
+    private fun portatoFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
+        val clean = cleanTitle(title)
+        val art = primaryArtist(artist)
+        val d = duration.roundToInt().toString()
+        try {
+            val jsonEl = getJson(
+                url("https://lyrics-api.boidu.dev/qq/getLyrics", mapOf("s" to clean, "a" to art, "d" to d)),
+                mapOf("User-Agent" to "PlasmusicLyrics/1.0"),
+            )
+            val qrc = (jsonEl as? JsonObject)?.text("lyrics").orEmpty()
+            if (qrc.isNotEmpty()) {
+                val lines = parseQrc(qrc)
+                if (lines.isNotEmpty()) return lines
+            }
+        } catch (_: Exception) {}
+        return null
+    }
+
+    private val QRC_CONTENT_RE = Regex("""<Lyric_1\s+LyricType="1"\s+LyricContent="([^"]+)"\s*/>""")
+    private val QRC_LINE_RE = Regex("""\[(\d+),(\d+)\](.*)""")
+    private val QRC_WORD_RE = Regex("""([^(]+)\((\d+),(\d+)\)""")
+
+    private fun parseQrc(qrc: String): List<LyricLine> {
+        val match = QRC_CONTENT_RE.find(qrc)
+        val raw = decodeXmlEntities(match?.groupValues?.get(1) ?: qrc)
+        val lines = ArrayList<LyricLine>()
+        for (lineMatch in QRC_LINE_RE.findAll(raw)) {
+            val lineStartMs = lineMatch.groupValues[1].toLongOrNull() ?: continue
+            val lineDurMs = lineMatch.groupValues[2].toLongOrNull() ?: continue
+            val body = lineMatch.groupValues[3]
+            val words = ArrayList<LyricWord>()
+            for (wMatch in QRC_WORD_RE.findAll(body)) {
+                val text = wMatch.groupValues[1].trim()
+                val wStartMs = wMatch.groupValues[2].toLongOrNull() ?: continue
+                val wDurMs = wMatch.groupValues[3].toLongOrNull() ?: continue
+                if (text.isNotEmpty()) {
+                    val ws = wStartMs / 1000f
+                    val we = ws + max(0.12f, wDurMs / 1000f)
+                    words.add(LyricWord("$text ", round3(ws), round3(we)))
+                }
+            }
+            if (words.isNotEmpty()) {
+                val last = words.last()
+                words[words.lastIndex] = LyricWord(last.text.trimEnd(), last.start, last.end)
+                val fullText = words.joinToString("") { it.text }
+                if (!isPlaceholder(listOf(fullText))) {
+                    val lineStart = round3(lineStartMs / 1000f)
+                    val lineEnd = round3((lineStartMs + lineDurMs) / 1000f)
+                    lines.add(LyricLine(lineStart, lineEnd, words))
+                }
+            }
+        }
+        return lines
+    }
+
+    private fun unisonFetch(title: String, artist: String, duration: Float): Pair<String, List<LyricLine>>? {
+        val clean = cleanTitle(title)
+        val art = primaryArtist(artist)
+        val d = duration.roundToInt().toString()
+        try {
+            val jsonEl = getJson(
+                url("https://unison.boidu.dev/lyrics", mapOf("song" to clean, "artist" to art, "duration" to d)),
+                mapOf("User-Agent" to "PlasmusicLyrics/1.0"),
+            )
+            val data = (jsonEl as? JsonObject)?.obj("data") ?: return null
+            val raw = data.text("lyrics")
+            if (raw.isNotEmpty()) {
+                val fmt = data.text("format")
+                if (fmt.equals("ttml", ignoreCase = true) || raw.contains("<p")) {
+                    val lines = parseTtml(raw)
+                    if (lines.isNotEmpty()) return "word" to lines
+                }
+                val pairs = linesFromLrc(raw)
+                if (pairs.isNotEmpty()) {
+                    val lines = buildFromTimedLines(pairs, duration)
+                    if (lines.isNotEmpty()) return "line" to lines
+                }
+            }
+        } catch (_: Exception) {}
+        return null
+    }
+
+    private fun deezerFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
+        val clean = cleanTitle(title)
+        val art = primaryArtist(artist)
+        val q = "$art $clean"
+        try {
+            val auth = getJson(
+                "https://auth.deezer.com/login/anonymous?jo=p&rto=c&i=c",
+                mapOf("Referer" to "https://www.deezer.com/", "User-Agent" to "Mozilla/5.0"),
+            )
+            val jwt = (auth as? JsonObject)?.text("jwt").orEmpty()
+            if (jwt.isEmpty()) return null
+
+            val search = getJson(
+                url("https://api.deezer.com/search", mapOf("limit" to "8", "q" to q)),
+                mapOf("User-Agent" to "Mozilla/5.0"),
+            )
+            val tracks = (search as? JsonObject)?.list("data").orEmpty()
+            for (t in tracks) {
+                val tTitle = t.text("title")
+                val tArtist = t.obj("artist").text("name")
+                val tDur = t.number("duration")
+                val trackId = t.text("id").ifEmpty {
+                    val num = t.number("id")
+                    if (num > 0) num.toLong().toString() else ""
+                }
+                if (trackId.isEmpty()) continue
+
+                if (fitsCandidate(tTitle, listOf(tArtist), tDur, title, artist, duration)) {
+                    val body = buildJsonObject {
+                        put("operationName", "TrackLyrics")
+                        put("variables", buildJsonObject { put("trackId", trackId) })
+                        put("query", "query TrackLyrics(\$trackId: String!) { track(trackId: \$trackId) { lyrics { synchronizedLines { lrcTimestamp line } } } }")
+                    }.toString()
+
+                    val req = Request.Builder()
+                        .url("https://pipe.deezer.com/api")
+                        .header("Authorization", "Bearer $jwt")
+                        .header("Referer", "https://www.deezer.com/")
+                        .header("User-Agent", "Mozilla/5.0")
+                        .header("Content-Type", "application/json")
+                        .post(body.toRequestBody("application/json".toMediaType()))
+                        .build()
+                    val respStr = http.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null } ?: continue
+                    val respJson = json.parseToJsonElement(respStr) as? JsonObject ?: continue
+                    val linesArr = respJson.obj("data").obj("track").obj("lyrics").list("synchronizedLines")
+                    if (linesArr.isNotEmpty()) {
+                        val lrcSb = StringBuilder()
+                        for (item in linesArr) {
+                            lrcSb.append(item.text("lrcTimestamp")).append(item.text("line")).append("\n")
+                        }
+                        val pairs = linesFromLrc(lrcSb.toString())
+                        if (pairs.isNotEmpty()) {
+                            val lines = buildFromTimedLines(pairs, duration)
+                            if (lines.isNotEmpty()) return lines
+                        }
+                    }
+                    break
+                }
+            }
+        } catch (_: Exception) {}
+        return null
+    }
+
+    private fun parseTtml(xml: String): List<LyricLine> {
+        val lines = ArrayList<LyricLine>()
+        val pBlock = Regex("""<p\b([^>]*)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        val beginRegex = Regex("""begin="([^"]+)"""")
+        val endRegex = Regex("""end="([^"]+)"""")
+        val spanRegex = Regex("""<span\b([^>]*)>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+
+        for (pMatch in pBlock.findAll(xml)) {
+            val pAttrs = pMatch.groupValues[1]
+            val inner = pMatch.groupValues[2]
+            val pStart = beginRegex.find(pAttrs)?.groupValues?.get(1)?.let(::parseTtmlTime) ?: continue
+            val pEnd = endRegex.find(pAttrs)?.groupValues?.get(1)?.let(::parseTtmlTime) ?: continue
+
+            val words = ArrayList<LyricWord>()
+            for (sMatch in spanRegex.findAll(inner)) {
+                val sAttrs = sMatch.groupValues[1]
+                val sText = decodeXmlEntities(sMatch.groupValues[2].replace(Regex("<[^>]+>"), "")).trim()
+                val wStart = beginRegex.find(sAttrs)?.groupValues?.get(1)?.let(::parseTtmlTime) ?: continue
+                val wEnd = endRegex.find(sAttrs)?.groupValues?.get(1)?.let(::parseTtmlTime) ?: continue
+                if (sText.isNotEmpty()) {
+                    words += LyricWord(sText, wStart, wEnd)
+                }
+            }
+            if (words.isNotEmpty()) {
+                lines += LyricLine(pStart, pEnd, words)
+            } else {
+                val clean = decodeXmlEntities(inner.replace(Regex("<[^>]+>"), "")).trim()
+                if (clean.isNotEmpty()) {
+                    lines += LyricLine(pStart, pEnd, listOf(LyricWord(clean, pStart, pEnd)))
+                }
+            }
+        }
+        return lines
+    }
+
+    private fun parseTtmlTime(timeStr: String): Float? {
+        val s = timeStr.trim().removeSuffix("s")
+        val parts = s.split(":")
+        return when (parts.size) {
+            3 -> parts[0].toFloatOrNull()?.let { h -> parts[1].toFloatOrNull()?.let { m -> parts[2].toFloatOrNull()?.let { sec -> h * 3600f + m * 60f + sec } } }
+            2 -> parts[0].toFloatOrNull()?.let { m -> parts[1].toFloatOrNull()?.let { sec -> m * 60f + sec } }
+            1 -> parts[0].toFloatOrNull()
+            else -> null
+        }
+    }
+
+    private fun decodeXmlEntities(text: String): String = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+
+    private fun encodeUrl(s: String): String = try {
+        java.net.URLEncoder.encode(s, "UTF-8")
+    } catch (_: Exception) {
+        s
+    }
+
     private companion object {
         const val UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
-        const val RETRIES = 2
+        const val RETRIES = 0
         const val NE_KEY = "e82ckenh8dichen8"
         const val MXM_BASE = "https://apic-desktop.musixmatch.com/ws/1.1/"
         val MXM_HEADERS = mapOf("authority" to "apic-desktop.musixmatch.com", "cookie" to "x-mxm-token-guid=")
@@ -373,6 +788,36 @@ private fun similar(a: String, b: String): Boolean {
     val x = norm(a)
     val y = norm(b)
     return x.isNotEmpty() && y.isNotEmpty() && (x == y || x in y || y in x)
+}
+
+private fun fitsCandidate(
+    candTitle: String,
+    candArtists: List<String>,
+    candDuration: Float,
+    queryTitle: String,
+    queryArtist: String,
+    actualDuration: Float,
+): Boolean {
+    val pGuessSong = norm(cleanTitle(queryTitle))
+    val pCandSong = norm(cleanTitle(candTitle))
+    if (pGuessSong.isEmpty() || pCandSong.isEmpty()) return false
+    if (pGuessSong != pCandSong && !pCandSong.startsWith(pGuessSong) && !pGuessSong.startsWith(pCandSong)) {
+        if (!similar(cleanTitle(queryTitle), cleanTitle(candTitle))) return false
+    }
+    val pGuessBy = norm(queryArtist)
+    if (pGuessBy.isNotEmpty() && candArtists.isNotEmpty()) {
+        val candCombined = candArtists.joinToString("") { norm(it) }
+        val matched = candArtists.any {
+            val pa = norm(it)
+            pa.isNotEmpty() && (pGuessBy.contains(pa) || pa.contains(pGuessBy))
+        } || pGuessBy.contains(candCombined) || candCombined.contains(pGuessBy) ||
+            candArtists.any { similar(it, primaryArtist(queryArtist)) }
+        if (!matched) return false
+    }
+    if (actualDuration > 0f && candDuration > 0f) {
+        if (abs(candDuration - actualDuration) > 6.0f) return false
+    }
+    return true
 }
 
 private fun versionTags(text: String): Set<String> = text.lowercase().let { lower -> VERSION_WORDS.filterTo(HashSet()) { it in lower } }

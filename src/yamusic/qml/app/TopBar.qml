@@ -13,6 +13,7 @@ Item {
     // узкое окно: боковая панель спрятана в шторку, открывается этой кнопкой
     property bool showMenuButton: false
     signal menuClicked()
+    signal openConnect()
 
     implicitHeight: 64
 
@@ -88,6 +89,16 @@ Item {
             weight: 500
             opacity: root.showTitle ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.motion.effectsDefault } }
+        }
+
+        IconButton {
+            icon: "devices"
+            size: "xs"
+            checkable: true
+            autoToggle: false
+            checked: Connect.connected
+            iconColor: Connect.connected ? Theme.primary : Theme.fgSurface
+            onClicked: root.openConnect()
         }
 
         Row {

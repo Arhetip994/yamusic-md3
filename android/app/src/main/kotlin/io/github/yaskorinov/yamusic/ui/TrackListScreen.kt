@@ -438,6 +438,10 @@ fun TrackRow(
                     Spacer(Modifier.width(6.dp))
                     ExplicitBadge()
                 }
+                if (track.isAi) {
+                    Spacer(Modifier.width(6.dp))
+                    AiBadge()
+                }
             }
             Text(track.artists, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

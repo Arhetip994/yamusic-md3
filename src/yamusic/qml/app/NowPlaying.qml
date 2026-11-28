@@ -12,6 +12,7 @@ Item {
     id: root
 
     property bool open: false
+    signal openConnect()
     property point origin: Qt.point(width / 2, height - 60)
     property string tab: "lyrics"          // lyrics | queue
     // узкое окно: одна колонка; текст/очередь открываются вместо плеера (sheetOpen) переключателем сверху
@@ -168,6 +169,12 @@ Item {
                         root.sheetOpen = true
                     }
                 }
+            }
+            IconButton {
+                icon: "devices"
+                style: "tonal"
+                iconColor: Connect.connected ? Theme.primary : Theme.fgSurface
+                onClicked: root.openConnect()
             }
         }
 

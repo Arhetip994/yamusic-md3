@@ -168,9 +168,11 @@ class Wave(
     }
 
     private fun take(tracks: List<Track>): List<Track> {
-        recent += tracks.map { it.fullId }
+        val filtered = if (settings.excludeAiTracks.value) tracks.filterNot { it.isAi } else tracks
+        val effective = filtered.ifEmpty { tracks }
+        recent += effective.map { it.fullId }
         while (recent.size > RECENT) recent.removeAt(0)
-        return tracks
+        return effective
     }
 
     // --- обратная связь -------------------------------------------------------------

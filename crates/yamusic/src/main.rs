@@ -7,6 +7,7 @@
 
 mod bridges;
 mod cli;
+mod connect;
 mod context;
 mod display;
 mod engine;

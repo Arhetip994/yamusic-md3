@@ -56,6 +56,9 @@ pub enum SettingKey {
     // Поведение
     CloseToTray,
     WheelStep,
+    // Тексты песен
+    LyricsProvidersOrder,
+    EnabledLyricsProviders,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +78,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 27] = [
+    pub const ALL: [SettingKey; 29] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -103,6 +106,8 @@ impl SettingKey {
         SettingKey::WaveSeeds,
         SettingKey::CloseToTray,
         SettingKey::WheelStep,
+        SettingKey::LyricsProvidersOrder,
+        SettingKey::EnabledLyricsProviders,
     ];
 
     /// Имя ключа в хранилище и в QML ("themeMode", …).
@@ -136,6 +141,8 @@ impl SettingKey {
             WaveSeeds => "waveSeeds",
             CloseToTray => "closeToTray",
             WheelStep => "wheelStep",
+            LyricsProvidersOrder => "lyricsProvidersOrder",
+            EnabledLyricsProviders => "enabledLyricsProviders",
         }
     }
 
@@ -183,6 +190,8 @@ impl SettingKey {
             WaveSeeds => Str(String::new()),
             CloseToTray => Bool(true),
             WheelStep => Int(150),
+            LyricsProvidersOrder => Str("BetterLyrics,lrc.red,BiniLyrics,LyricsPlus,BetterLyrics Portato,Unison,LRCLIB,Musixmatch,Kugou,NetEase,QQ Music,Deezer,Яндекс".into()),
+            EnabledLyricsProviders => Str("BetterLyrics,lrc.red,BiniLyrics,LyricsPlus,BetterLyrics Portato,Unison,LRCLIB,Musixmatch,Kugou,NetEase,QQ Music,Deezer,Яндекс".into()),
         }
     }
 }

@@ -26,7 +26,7 @@ ym-services = { path = "crates/ym-services" }
 ym-platform = { path = "crates/ym-platform" }
 
 # асинхронность и сеть
-tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
 futures = "0.3.34"
 reqwest = { version = "0.12.24", default-features = false, features = ["rustls-tls", "json", "gzip", "http2"] }
 

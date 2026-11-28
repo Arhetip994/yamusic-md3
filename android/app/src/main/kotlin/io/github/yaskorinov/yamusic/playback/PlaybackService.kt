@@ -59,7 +59,7 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(Recovery(player))
-        app.tracker = PlaybackTracker(player, listOf(app.reporter, app.wave))
+        app.tracker = PlaybackTracker(player, listOf(app.reporter, app.wave, app.stats))
         crossfader = Crossfader(this, player, mediaSources, audio, app.settings) { app.tracker }
 
         val open = PendingIntent.getActivity(

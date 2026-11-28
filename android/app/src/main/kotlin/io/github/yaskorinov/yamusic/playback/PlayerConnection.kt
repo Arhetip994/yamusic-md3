@@ -11,8 +11,11 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.yaskorinov.yamusic.api.Track
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 data class PlayerState(
     val track: Track? = null,
@@ -32,6 +35,7 @@ data class PlayerState(
     val nextIndex: Int = -1,
     val previousIndex: Int = -1,
     val error: String = "",
+    val remoteDevice: String? = null,
 )
 
 /** Связь интерфейса с плеером в [PlaybackService]: состояние — потоком, команды — методами. */
@@ -42,20 +46,71 @@ class PlayerConnection(private val context: Context) {
 
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    private var remoteClient: io.github.yaskorinov.yamusic.connect.ConnectClient? = null
 
     /** Очередь в порядке плейлиста (при перемешивании играет вразбивку, но список тот же). */
     private val _queue = MutableStateFlow<List<Track>>(emptyList())
     val queue = _queue.asStateFlow()
 
+    fun attachConnectClient(connect: io.github.yaskorinov.yamusic.connect.ConnectClient, scope: CoroutineScope) {
+        remoteClient = connect
+        scope.launch {
+            combine(connect.activeDevice, connect.remoteState) { dev, rState ->
+                Pair(dev, rState)
+            }.collect { (dev, rState) ->
+                if (dev != null && rState != null) {
+                    val rTrack = rState.track
+                    val localTrack = rTrack?.let {
+                        Track(
+                            id = it.id,
+                            title = it.title,
+                            artists = it.artists,
+                            album = it.album,
+                            coverUri = it.coverUri,
+                            durationMs = it.durationMs,
+                            available = true,
+                        )
+                    }
+                    _state.value = PlayerState(
+                        track = localTrack,
+                        playing = rState.isPlaying,
+                        buffering = rState.isBuffering,
+                        durationMs = rState.durationMs,
+                        hasNext = true,
+                        hasPrevious = true,
+                        shuffle = rState.shuffle,
+                        repeat = when (rState.repeat) {
+                            "one" -> Player.REPEAT_MODE_ONE
+                            "all" -> Player.REPEAT_MODE_ALL
+                            else -> Player.REPEAT_MODE_OFF
+                        },
+                        remoteDevice = dev.name,
+                    )
+                } else if (dev == null && _state.value.remoteDevice != null) {
+                    controller?.let { publish(it) }
+                }
+            }
+        }
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            publish(player)
+            if (remoteClient?.isConnected != true) {
+                publish(player)
+            }
             if (events.contains(Player.EVENT_TIMELINE_CHANGED)) publishQueue(player)
         }
     }
 
     /** Позиция меняется непрерывно, поэтому её не публикуют, а спрашивают. */
-    val positionMs: Long get() = controller?.currentPosition ?: 0
+    val positionMs: Long
+        get() {
+            val rClient = remoteClient
+            if (rClient?.isConnected == true) {
+                return rClient.interpolatedPositionMs()
+            }
+            return controller?.currentPosition ?: 0
+        }
 
     fun connect() {
         if (future != null) return
@@ -80,21 +135,61 @@ class PlayerConnection(private val context: Context) {
         future = null
     }
 
-    /** Играть список с трека [index]; недоступные треки в очередь не попадают. */
-    fun play(tracks: List<Track>, index: Int, context: PlayContext, shuffle: Boolean = false) {
+    fun pauseLocal() {
+        controller?.pause()
+    }
+
+    fun playLocal(tracks: List<Track>, index: Int, context: PlayContext, shuffle: Boolean = false, positionMs: Long = 0L) {
         val player = controller ?: return
         val start = tracks.getOrNull(index)
         val playable = tracks.filter { it.available }
         if (playable.isEmpty()) return
         val from = playable.indexOf(start).coerceAtLeast(0)
         player.shuffleModeEnabled = shuffle
-        player.setMediaItems(playable.map { it.toMediaItem(context) }, from, 0L)
+        player.setMediaItems(playable.map { it.toMediaItem(context) }, from, positionMs)
         player.prepare()
         player.play()
     }
 
+    /** Играть список с трека [index]; недоступные треки в очередь не попадают. */
+    fun play(tracks: List<Track>, index: Int, context: PlayContext, shuffle: Boolean = false, positionMs: Long = 0L) {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            pauseLocal()
+            val start = tracks.getOrNull(index) ?: return
+            _queue.value = tracks
+            rClient.transferTrackToDesktop(start, positionMs, isPlaying = true)
+            return
+        }
+        playLocal(tracks, index, context, shuffle, positionMs)
+    }
+
+    fun play() {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            rClient.sendPlay()
+            return
+        }
+        controller?.play()
+    }
+
+    fun pause() {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            rClient.sendPause()
+            return
+        }
+        controller?.pause()
+    }
+
     /** Перейти к треку очереди под номером [index]. */
     fun playAt(index: Int) {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            val track = queue.value.getOrNull(index) ?: return
+            rClient.transferTrackToDesktop(track, 0L, isPlaying = true)
+            return
+        }
         val player = controller ?: return
         player.seekTo(index, 0L)
         player.play()
@@ -103,17 +198,55 @@ class PlayerConnection(private val context: Context) {
     fun removeAt(index: Int) = controller?.removeMediaItem(index)
 
     fun togglePlay() {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            rClient.sendToggle()
+            return
+        }
         val player = controller ?: return
         Util.handlePlayPauseButtonAction(player)
     }
 
-    fun next() = controller?.seekToNextMediaItem()
+    fun next() {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            val currentIdx = queue.value.indexOfFirst { it.id == state.value.track?.id }
+            if (currentIdx >= 0 && currentIdx + 1 < queue.value.size) {
+                val nextTrack = queue.value[currentIdx + 1]
+                rClient.transferTrackToDesktop(nextTrack, 0L, isPlaying = true)
+            } else {
+                rClient.sendNext()
+            }
+            return
+        }
+        controller?.seekToNextMediaItem()
+    }
 
     /** В начале трека — к предыдущему, иначе — в начало текущего. */
-    fun previous() = controller?.seekToPrevious()
+    fun previous() {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            val currentIdx = queue.value.indexOfFirst { it.id == state.value.track?.id }
+            if (currentIdx > 0) {
+                val prevTrack = queue.value[currentIdx - 1]
+                rClient.transferTrackToDesktop(prevTrack, 0L, isPlaying = true)
+            } else {
+                rClient.sendPrevious()
+            }
+            return
+        }
+        controller?.seekToPrevious()
+    }
 
     /** К предыдущему треку, где бы ни стояла позиция текущего. */
-    fun previousItem() = controller?.seekToPreviousMediaItem()
+    fun previousItem() {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            previous()
+            return
+        }
+        controller?.seekToPreviousMediaItem()
+    }
 
     /**
      * Сосед текущего трека по порядку воспроизведения — прямо из плеера. В [state] смена трека приходит
@@ -124,20 +257,31 @@ class PlayerConnection(private val context: Context) {
         return queue.value.getOrNull(if (forward) player.nextMediaItemIndex else player.previousMediaItemIndex)
     }
 
-    fun seekTo(positionMs: Long) = controller?.seekTo(positionMs)
+    fun seekTo(positionMs: Long) {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            rClient.sendSeek(positionMs)
+            return
+        }
+        controller?.seekTo(positionMs)
+    }
 
     fun toggleShuffle() {
+        val rClient = remoteClient
+        if (rClient?.isConnected == true) {
+            rClient.sendToggle()
+            return
+        }
         controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
     }
 
     /** Повтор по кругу: выключен → всё → один трек. */
     fun cycleRepeat() {
-        controller?.let {
-            it.repeatMode = when (it.repeatMode) {
-                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                else -> Player.REPEAT_MODE_OFF
-            }
+        val player = controller ?: return
+        player.repeatMode = when (player.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
         }
     }
 

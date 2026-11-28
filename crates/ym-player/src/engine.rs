@@ -24,6 +24,7 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum Command {
     PlayItems { items: Vec<TrackItem>, row: usize, context: PlayContext, feeder: Option<FeederId> },
+    PlayItemsAt { items: Vec<TrackItem>, row: usize, context: PlayContext, feeder: Option<FeederId>, start_ms: i64 },
     ShuffleFrom { items: Vec<TrackItem>, context: PlayContext },
     AppendTracks { items: Vec<TrackItem>, feeder: FeederId },
     ReplaceUpcoming { items: Vec<TrackItem>, feeder: FeederId },
@@ -142,6 +143,11 @@ impl PlayerHandle {
     /// play_items: очередь = items, начать с row, контекст и (для волны) feeder.
     pub fn play_items(&self, items: Vec<TrackItem>, row: usize, context: PlayContext, feeder: Option<FeederId>) {
         self.send(Command::PlayItems { items, row, context, feeder });
+    }
+
+    /// play_items_at: очередь = items, начать с row на позиции start_ms.
+    pub fn play_items_at(&self, items: Vec<TrackItem>, row: usize, context: PlayContext, feeder: Option<FeederId>, start_ms: i64) {
+        self.send(Command::PlayItemsAt { items, row, context, feeder, start_ms });
     }
 
     /// shuffleFrom: включить shuffle и начать со случайного трека.
@@ -574,6 +580,7 @@ impl Actor {
     fn command(&mut self, command: Command) {
         match command {
             Command::PlayItems { items, row, context, feeder } => self.play_items(items, row, context, feeder),
+            Command::PlayItemsAt { items, row, context, feeder, start_ms } => self.play_items_at(items, row, context, feeder, start_ms),
             Command::ShuffleFrom { items, context } => {
                 if items.is_empty() {
                     return;
@@ -677,6 +684,10 @@ impl Actor {
     }
 
     fn play_items(&mut self, items: Vec<TrackItem>, row: usize, context: PlayContext, feeder: Option<FeederId>) {
+        self.play_items_at(items, row, context, feeder, 0);
+    }
+
+    fn play_items_at(&mut self, items: Vec<TrackItem>, row: usize, context: PlayContext, feeder: Option<FeederId>, start_ms: i64) {
         if items.is_empty() || row >= items.len() {
             return;
         }
@@ -686,6 +697,9 @@ impl Actor {
         self.state.reset(items, row);
         self.queue_changed(QueueChange::Reset(Arc::default()));
         self.emit(PlayerEvent::QueueChanged);
+        if start_ms > 0 {
+            self.resume_ms = start_ms;
+        }
         self.start_current(false);
     }
 

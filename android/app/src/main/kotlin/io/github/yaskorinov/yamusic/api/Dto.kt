@@ -77,6 +77,7 @@ class TrackDto(
     val durationMs: Long = 0,
     val contentWarning: String = "",
     val available: Boolean = true,
+    val disclaimers: List<String> = emptyList(),
 )
 
 @Serializable
@@ -162,6 +163,13 @@ class ArtistDto(
     val name: String = "",
     val cover: ArtistCoverDto = ArtistCoverDto(),
     val ogImage: String = "",
+)
+
+@Serializable
+class LikedArtistItemDto(
+    @Serializable(with = IdSerializer::class) val id: String = "",
+    val timestamp: String = "",
+    val artist: ArtistDto? = null,
 )
 
 @Serializable

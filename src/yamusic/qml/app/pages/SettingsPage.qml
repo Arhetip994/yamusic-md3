@@ -27,6 +27,85 @@ Page {
         fidelity: "Точная", neutral: "Нейтральная", monochrome: "Монохром"
     })
 
+    readonly property var allLyricsProviders: [
+        { id: "BetterLyrics", name: "BetterLyrics", desc: "Apple Music (пословная синхронизация TTML)", badge: "TTML" },
+        { id: "lrc.red", name: "lrc.red", desc: "Apple Music (послоговая синхронизация по ISRC / названию)", badge: "TTML / LRC" },
+        { id: "BiniLyrics", name: "BiniLyrics", desc: "Apple Music по точному ISRC записи", badge: "TTML / LRC" },
+        { id: "LyricsPlus", name: "LyricsPlus", desc: "Зеркала сообщества (послоговая синхронизация)", badge: "Слова" },
+        { id: "BetterLyrics Portato", name: "BetterLyrics Portato", desc: "QQ Music караоке через BetterLyrics (пословная)", badge: "QRC" },
+        { id: "Unison", name: "Unison", desc: "Пользовательская база синхронизированных текстов", badge: "TTML / LRC" },
+        { id: "LRCLIB", name: "LRCLIB", desc: "Открытая база LRCLIB (построчная синхронизация)", badge: "LRC" },
+        { id: "Musixmatch", name: "Musixmatch", desc: "Крупнейшая мировая база текстов (построчно/пословно)", badge: "Слова / LRC" },
+        { id: "KuGou", name: "KuGou", desc: "KuGou Music (богатый азиатский и мировой каталог)", badge: "LRC" },
+        { id: "NetEase", name: "NetEase", desc: "NetEase Cloud Music (LRC построчно и YRC по словам)", badge: "Слова / LRC" },
+        { id: "QQ Music", name: "QQ Music", desc: "Tencent QQ Music (LRC построчно)", badge: "LRC" },
+        { id: "Deezer", name: "Deezer", desc: "Deezer Music (LRC построчно)", badge: "LRC" },
+        { id: "Яндекс", name: "Яндекс", desc: "Яндекс Музыка (встроенная база)", badge: "LRC" }
+    ]
+
+    function getOrderedLyricsProviders(orderStr, enabledStr) {
+        let orderList = (orderStr || "").split(",").map(s => s.trim()).filter(s => s.length > 0);
+        let enabledList = (enabledStr || "").split(",").map(s => s.trim()).filter(s => s.length > 0);
+        let map = {};
+        for (let i = 0; i < allLyricsProviders.length; i++) {
+            map[allLyricsProviders[i].id] = allLyricsProviders[i];
+        }
+        let res = [];
+        for (let i = 0; i < orderList.length; i++) {
+            let id = orderList[i];
+            let matchedKey = Object.keys(map).find(k => k.toLowerCase() === id.toLowerCase());
+            if (matchedKey) {
+                res.push({
+                    id: matchedKey,
+                    name: map[matchedKey].name,
+                    desc: map[matchedKey].desc,
+                    badge: map[matchedKey].badge,
+                    enabled: enabledList.some(e => e.toLowerCase() === matchedKey.toLowerCase())
+                });
+                delete map[matchedKey];
+            }
+        }
+        for (let i = 0; i < allLyricsProviders.length; i++) {
+            let p = allLyricsProviders[i];
+            if (map[p.id]) {
+                res.push({
+                    id: p.id,
+                    name: p.name,
+                    desc: p.desc,
+                    badge: p.badge,
+                    enabled: enabledList.some(e => e.toLowerCase() === p.id.toLowerCase())
+                });
+            }
+        }
+        return res;
+    }
+
+    function moveLyricsProvider(index, direction) {
+        let list = getOrderedLyricsProviders(Settings.lyricsProvidersOrder, Settings.enabledLyricsProviders);
+        let target = index + direction;
+        if (target < 0 || target >= list.length) return;
+        let item = list.splice(index, 1)[0];
+        list.splice(target, 0, item);
+        Settings.lyricsProvidersOrder = list.map(p => p.id).join(",");
+    }
+
+    function toggleLyricsProvider(id, enabled) {
+        let enabledList = (Settings.enabledLyricsProviders || "").split(",").map(s => s.trim()).filter(s => s.length > 0);
+        let idx = enabledList.findIndex(e => e.toLowerCase() === id.toLowerCase());
+        if (enabled && idx === -1) {
+            enabledList.push(id);
+        } else if (!enabled && idx !== -1) {
+            enabledList.splice(idx, 1);
+        }
+        Settings.enabledLyricsProviders = enabledList.join(",");
+    }
+
+    function resetLyricsProviders() {
+        const def = "BetterLyrics,lrc.red,BiniLyrics,LyricsPlus,BetterLyrics Portato,Unison,LRCLIB,Musixmatch,KuGou,NetEase,QQ Music,Deezer,Яндекс";
+        Settings.lyricsProvidersOrder = def;
+        Settings.enabledLyricsProviders = def;
+    }
+
     SettingsCard {
         title: "Внешний вид"
         icon: "palette"
@@ -223,6 +302,136 @@ Page {
                 value: Settings.crossfade
                 valueText: v => v > 0 ? Math.round(v) + " с" : "выкл"
                 onMoved: v => Settings.crossfade = Math.round(v)
+            }
+        }
+    }
+
+    SettingsCard {
+        title: "Тексты песен"
+        icon: "format_quote"
+
+        SettingRow {
+            title: "Источники синхронизированных текстов"
+            description: "Поиск текста трека выполняется сверху вниз по включённым базам данных. Вы можете менять приоритет стрелками и отключать ненужные источники."
+            RowLayout {
+                spacing: 8
+                Button {
+                    text: "Сбросить порядок"
+                    style: "tonal"
+                    size: "xs"
+                    icon: "refresh"
+                    onClicked: page.resetLyricsProviders()
+                }
+                Button {
+                    text: "Очистить кэш"
+                    style: "outlined"
+                    size: "xs"
+                    icon: "delete_outline"
+                    onClicked: Lyrics.clearCache()
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Repeater {
+                id: providersRepeater
+                model: page.getOrderedLyricsProviders(Settings.lyricsProvidersOrder, Settings.enabledLyricsProviders)
+
+                Rectangle {
+                    required property var modelData
+                    required property int index
+
+                    Layout.fillWidth: true
+                    implicitHeight: itemRow.implicitHeight + 16
+                    radius: Theme.shape.medium
+                    color: modelData.enabled ? Theme.surfaceContainerHighest : Theme.surfaceContainerLow
+                    opacity: modelData.enabled ? 1.0 : 0.6
+                    border.width: 1
+                    border.color: Qt.alpha(Theme.outlineVariant, 0.4)
+
+                    Behavior on color { ColorAnimation { duration: Theme.motion.effectsFast } }
+                    Behavior on opacity { NumberAnimation { duration: Theme.motion.effectsFast } }
+
+                    RowLayout {
+                        id: itemRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        anchors.topMargin: 8
+                        anchors.bottomMargin: 8
+                        spacing: 12
+
+                        Switch {
+                            checked: modelData.enabled
+                            onToggled: c => page.toggleLyricsProvider(modelData.id, c)
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            RowLayout {
+                                spacing: 8
+                                Label {
+                                    text: (index + 1) + ". " + modelData.name
+                                    type: "titleSmall"
+                                    color: modelData.enabled ? Theme.fgSurface : Theme.fgSurfaceVariant
+                                }
+                                Rectangle {
+                                    implicitWidth: badgeLabel.implicitWidth + 8
+                                    implicitHeight: badgeLabel.implicitHeight + 4
+                                    radius: Theme.shape.extraSmall
+                                    color: modelData.badge === "TTML" ? Qt.alpha(Theme.primary, 0.2)
+                                         : modelData.badge === "QRC" ? Qt.alpha(Theme.tertiary, 0.2)
+                                         : Qt.alpha(Theme.secondary, 0.15)
+                                    Label {
+                                        id: badgeLabel
+                                        anchors.centerIn: parent
+                                        text: modelData.badge
+                                        type: "labelSmall"
+                                        color: modelData.badge === "TTML" ? Theme.primary
+                                             : modelData.badge === "QRC" ? Theme.tertiary
+                                             : Theme.secondary
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.desc
+                                type: "bodySmall"
+                                color: Theme.fgSurfaceVariant
+                                elide: Text.ElideNone
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        RowLayout {
+                            spacing: 4
+
+                            IconButton {
+                                icon: "arrow_upward"
+                                size: "xs"
+                                style: "standard"
+                                enabled: index > 0
+                                opacity: enabled ? 1.0 : 0.3
+                                onClicked: page.moveLyricsProvider(index, -1)
+                            }
+
+                            IconButton {
+                                icon: "arrow_downward"
+                                size: "xs"
+                                style: "standard"
+                                enabled: index < providersRepeater.count - 1
+                                opacity: enabled ? 1.0 : 0.3
+                                onClicked: page.moveLyricsProvider(index, 1)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
