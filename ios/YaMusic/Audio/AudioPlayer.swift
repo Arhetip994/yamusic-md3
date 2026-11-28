@@ -21,6 +21,7 @@ final class AudioPlayer {
     private(set) var isWaveMode: Bool = false
     private(set) var currentPosition: Double = 0
     private(set) var currentDuration: Double = 0
+    private(set) var lastError: String?
 
     var currentTrack: Track? {
         guard currentIndex >= 0 && currentIndex < queue.count else { return nil }
@@ -170,6 +171,7 @@ final class AudioPlayer {
 
     private func playCurrentItem() {
         guard let track = currentTrack else { return }
+        lastError = nil
         currentPosition = 0
         currentDuration = Double(track.durationMs) / 1000.0
         accumulatedPlayed = 0
@@ -182,23 +184,7 @@ final class AudioPlayer {
         updateNowPlayingInfo(cover: nil)
         NotificationCenter.default.post(name: .playerStateChanged, object: nil)
 
-        YandexApi.shared.streamInfo(trackId: track.id, quality: quality) { [weak self] res in
-            guard let self = self, self.currentTrack?.id == track.id else { return }
-            switch res {
-            case .success(let info):
-                let item = AVPlayerItem(url: info.url)
-                self.player.replaceCurrentItem(with: item)
-                self.player.play()
-                self.isPlaying = true
-                self.trackPlayStart = Date()
-                if self.isWaveMode, !self.waveSessionId.isEmpty {
-                    YandexApi.shared.rotorFeedback(sessionId: self.waveSessionId, type: "trackStarted", batchId: self.waveBatchId, trackId: track.fullId)
-                }
-                NotificationCenter.default.post(name: .playerStateChanged, object: nil)
-            case .failure:
-                self.next()
-            }
-        }
+        loadStream(track: track, requestedQuality: quality, allowFallback: true)
 
         if isWaveMode && currentIndex >= queue.count - 2 && !waveSessionId.isEmpty {
             let recent = queue.suffix(5).map { $0.fullId }
@@ -206,6 +192,33 @@ final class AudioPlayer {
                 if case .success(let batch) = res {
                     self?.waveBatchId = batch.batchId
                     self?.queue.append(contentsOf: batch.tracks)
+                }
+            }
+        }
+    }
+
+    private func loadStream(track: Track, requestedQuality: String, allowFallback: Bool) {
+        YandexApi.shared.streamInfo(trackId: track.id, quality: requestedQuality) { [weak self] res in
+            guard let self = self, self.currentTrack?.id == track.id else { return }
+            switch res {
+            case .success(let info):
+                let item = AVPlayerItem(url: info.url)
+                self.player.replaceCurrentItem(with: item)
+                self.player.play()
+                self.isPlaying = true
+                self.lastError = nil
+                self.trackPlayStart = Date()
+                if self.isWaveMode, !self.waveSessionId.isEmpty {
+                    YandexApi.shared.rotorFeedback(sessionId: self.waveSessionId, type: "trackStarted", batchId: self.waveBatchId, trackId: track.fullId)
+                }
+                NotificationCenter.default.post(name: .playerStateChanged, object: nil)
+            case .failure(let err):
+                if allowFallback && requestedQuality != "high" {
+                    self.loadStream(track: track, requestedQuality: "high", allowFallback: false)
+                } else {
+                    self.isPlaying = false
+                    self.lastError = err.localizedDescription
+                    NotificationCenter.default.post(name: .playerStateChanged, object: nil)
                 }
             }
         }

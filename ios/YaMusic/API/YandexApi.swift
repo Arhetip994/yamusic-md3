@@ -14,7 +14,7 @@ final class YandexApi {
     private let signKey = "kzqU4XhfCaY6B6JTHODeq5"
     private let signClient = "YandexMusicDesktopAppWindows/5.95.0"
     private let lyricsSignKey = "p93jhgh689SBReK6ghtw62"
-    private let codecs = ["flac", "aac-mp4", "aac", "mp3"]
+    private let codecs = ["flac-mp4", "aac-mp4", "he-aac-mp4", "aac", "mp3"]
     private let transport = "raw"
 
     private let session: URLSession
@@ -507,7 +507,12 @@ final class YandexApi {
     ) {
         var comps = URLComponents(string: baseUrl + path)!
         if !query.isEmpty {
-            comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            comps.percentEncodedQuery = query.map { key, value in
+                let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+                let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+                return "\(k)=\(v)"
+            }.joined(separator: "&")
         }
         var req = URLRequest(url: comps.url!)
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")

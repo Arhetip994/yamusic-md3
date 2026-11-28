@@ -32,6 +32,7 @@ final class NowPlayingViewController: UIViewController, UITableViewDataSource, U
 
     private var lyrics: [LyricLine] = []
     private var loadedTrackId: String = ""
+    private var isLoadingLyrics = false
     private var activeLyricIdx: Int = -1
     private var selectionMode = false
     private var selectedIndices: Set<Int> = []
@@ -313,7 +314,13 @@ final class NowPlayingViewController: UIViewController, UITableViewDataSource, U
         guard let track = ap.currentTrack else { return }
 
         titleLabel.text = track.title
-        artistLabel.text = track.artists
+        if let err = ap.lastError, !err.isEmpty {
+            artistLabel.text = "Ошибка: \(err)"
+            artistLabel.textColor = UIColor(red: 1.0, green: 0.45, blue: 0.45, alpha: 1)
+        } else {
+            artistLabel.text = track.artists
+            artistLabel.textColor = p.onSurfaceVariant
+        }
         let liked = ap.likedIds.contains(track.id)
         likeButton.setImage(YMIcons.heart(filled: liked, size: 24, color: p.primary), for: .normal)
         likeButton.tintColor = liked ? p.primary : p.onSurfaceVariant
@@ -332,17 +339,21 @@ final class NowPlayingViewController: UIViewController, UITableViewDataSource, U
         if loadedTrackId != track.id {
             loadedTrackId = track.id
             lyrics = []
+            isLoadingLyrics = true
             selectionMode = false
             selectedIndices = []
             lyricsTable.reloadData()
             queueTable.reloadData()
+            updateLyricsButtonsVisibility()
             ImageLoader.shared.load(track.coverUrl(size: 600)) { [weak self] img in
                 self?.coverImageView.image = img
             }
             YandexApi.shared.fetchLyrics(track: track) { [weak self] lines in
                 guard let self = self, self.loadedTrackId == track.id else { return }
+                self.isLoadingLyrics = false
                 self.lyrics = lines
                 self.lyricsTable.reloadData()
+                self.updateLyricsButtonsVisibility()
             }
         } else if !lyrics.isEmpty && !selectionMode {
             let newIdx = lyrics.lastIndex { $0.start <= ap.currentPosition + 0.2 } ?? 0
@@ -429,7 +440,7 @@ final class NowPlayingViewController: UIViewController, UITableViewDataSource, U
             cell.backgroundColor = .clear
             cell.selectionStyle = .none
             if lyrics.isEmpty {
-                cell.textLabel?.text = "Текст песни не найден"
+                cell.textLabel?.text = isLoadingLyrics ? "Загрузка текста..." : "Текст песни не найден"
                 cell.textLabel?.textColor = p.onSurfaceVariant
                 cell.textLabel?.textAlignment = .center
                 return cell
