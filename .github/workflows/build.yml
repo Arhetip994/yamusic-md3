@@ -199,28 +199,31 @@ jobs:
           mkdir -p ../target/dist
           cp app/build/outputs/apk/debug/app-debug.apk "../target/dist/YaMusic-$VERSION-android-debug.apk"
 
-      # Выпускная сборка — только если в секретах есть ключ (ANDROID_KEYSTORE_BASE64 и пароли).
-      # В build.gradle.kts release подписан debug-ключом, поэтому APK переподписывается apksigner.
+      # Выпускная сборка: если есть свой ключ в секретах — переподписываем им,
+      # иначе берём готовый release APK (в build.gradle.kts подписан debug-ключом и ставится через установщик).
       - name: assembleRelease и подпись
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./gradlew :app:assembleRelease
-          ks="$RUNNER_TEMP/release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks"
-          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
           apk="$(find app/build/outputs/apk/release -name '*.apk' | head -n1)"
           [ -n "$apk" ] || { echo "нет release APK" >&2; exit 1; }
           out="../target/dist/YaMusic-$VERSION-android.apk"
-          "$bt/zipalign" -f -p 4 "$apk" "$RUNNER_TEMP/aligned.apk"
-          "$bt/apksigner" sign --ks "$ks" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-            --ks-key-alias "$ANDROID_KEY_ALIAS" --key-pass env:ANDROID_KEY_PASSWORD \
-            --out "$out" "$RUNNER_TEMP/aligned.apk"
-          "$bt/apksigner" verify --print-certs "$out"
-          rm -f "$ks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            ks="$RUNNER_TEMP/release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks"
+            bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+            "$bt/zipalign" -f -p 4 "$apk" "$RUNNER_TEMP/aligned.apk"
+            "$bt/apksigner" sign --ks "$ks" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" --key-pass env:ANDROID_KEY_PASSWORD \
+              --out "$out" "$RUNNER_TEMP/aligned.apk"
+            "$bt/apksigner" verify --print-certs "$out"
+            rm -f "$ks"
+          else
+            cp "$apk" "$out"
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
