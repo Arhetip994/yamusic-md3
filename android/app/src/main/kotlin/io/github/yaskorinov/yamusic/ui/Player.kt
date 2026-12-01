@@ -2,6 +2,7 @@ package io.github.yaskorinov.yamusic.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInCubic
 import androidx.compose.animation.core.EaseInQuad
@@ -70,6 +71,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
@@ -163,8 +167,27 @@ fun MiniPlayer(state: PlayerState, app: App, onOpen: (Offset) -> Unit, modifier:
         offset = at
         if (forward) player.next() else player.previousItem()
     }
+    var verticalDragY by remember { mutableFloatStateOf(0f) }
+    var verticalOpened by remember { mutableStateOf(false) }
     Box(
-        modifier.fillMaxWidth().height(72.dp).onSizeChanged { width = it.width }.draggable(
+        modifier.fillMaxWidth().height(72.dp).onSizeChanged { width = it.width }
+            .pointerInput(Unit) {
+                val openThreshold = with(density) { 32.dp.toPx() }
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        verticalDragY = 0f
+                        verticalOpened = false
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        verticalDragY += dragAmount
+                        if (!verticalOpened && verticalDragY < -openThreshold) {
+                            verticalOpened = true
+                            onOpen(cover)
+                        }
+                    },
+                )
+            }
+            .draggable(
             state = rememberDraggableState { delta ->
                 if (!dragging) {
                     // новое касание не ждёт конца доводки: перелистывание завершается сразу, а пилюля остаётся под пальцем.
@@ -436,9 +459,49 @@ fun NowPlaying(
         val mode by settings.backdropMode.flow.collectAsStateWithLifecycle()
         val blur by settings.nowPlayingBlur.flow.collectAsStateWithLifecycle()
         val drift by settings.nowPlayingDrift.flow.collectAsStateWithLifecycle()
-        // Фон: размытая обложка + вуаль цвета темы
-        CoverBackdrop(mode, blur, drift, running = open && state.playing, modifier = Modifier.fillMaxSize())
+        val playerCtx = LocalContext.current
+        val spDc by settings.spotifySpDc.flow.collectAsStateWithLifecycle()
+        var canvasUri by remember(track.id) { mutableStateOf(track.backgroundVideoUri) }
+        LaunchedEffect(track.id, spDc) {
+            canvasUri = CanvasResolver.resolve(track, app)
+        }
+        val hasCanvas = canvasUri.isNotEmpty()
+        var canvasEnabled by remember(track.id) { mutableStateOf(CanvasPrefs.isEnabled(playerCtx, track.id)) }
+        val showFullCanvas = hasCanvas && canvasEnabled && (tab == "" || tab == "lyrics") && open
+
+        // Фон: размытая обложка + вуаль цвета темы (когда Canvas включён, фон не размывается!)
+        CoverBackdrop(mode, blur, drift, running = open && state.playing && !showFullCanvas, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(colors.surface.copy(alpha = if (theme.dark) 0.62f else 0.55f)))
+
+        // Полноэкранный Canvas ниже верхней панели с плавным растворением сверху и снизу
+        AnimatedVisibility(
+            visible = showFullCanvas,
+            enter = fadeIn(tween(420)),
+            exit = fadeOut(tween(340)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(top = 34.dp, bottom = 148.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CanvasVideoLayer(
+                    videoUri = canvasUri,
+                    active = state.playing && open,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        // Если открыт текст песни поверх Canvas — плавное затемнение на весь экран без резких границ
+        AnimatedVisibility(
+            visible = showFullCanvas && tab == "lyrics",
+            enter = fadeIn(tween(300)),
+            exit = fadeOut(tween(260)),
+        ) {
+            Box(Modifier.fillMaxSize().background(colors.surface.copy(alpha = 0.30f)))
+        }
 
         val shift = with(LocalDensity.current) { 80.dp.roundToPx() }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -478,7 +541,20 @@ fun NowPlaying(
                 label = "tab",
             ) { shown ->
                 when (shown) {
-                    "" -> CoverPane(track, state, app, open, direction, onOpenPage)
+                    "" -> CoverPane(
+                        track = track,
+                        state = state,
+                        app = app,
+                        open = open,
+                        direction = direction,
+                        hasCanvas = hasCanvas,
+                        canvasEnabled = canvasEnabled,
+                        onToggleCanvas = {
+                            canvasEnabled = !canvasEnabled
+                            CanvasPrefs.setEnabled(playerCtx, track.id, canvasEnabled)
+                        },
+                        onOpenPage = onOpenPage,
+                    )
                     else -> Column {
                         Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             MorphImage(
@@ -488,7 +564,7 @@ fun NowPlaying(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                ArtistLink(track, state.error, MaterialTheme.typography.bodyMedium, onOpenPage)
+                                ArtistLink(track, state.error, app, MaterialTheme.typography.bodyMedium, onOpenPage)
                             }
                         }
                         if (shown == "lyrics") {
@@ -574,7 +650,17 @@ fun NowPlaying(
 
 /** Обложка и подписи. Подписи при смене трека проявляются заново, чуть снизу. */
 @Composable
-private fun CoverPane(track: Track, state: PlayerState, app: App, open: Boolean, direction: Int, onOpenPage: (String) -> Unit) {
+private fun CoverPane(
+    track: Track,
+    state: PlayerState,
+    app: App,
+    open: Boolean,
+    direction: Int,
+    hasCanvas: Boolean,
+    canvasEnabled: Boolean,
+    onToggleCanvas: () -> Unit,
+    onOpenPage: (String) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val theme = LocalTheme.current
     val coverSpin by app.settings.coverSpin.flow.collectAsStateWithLifecycle()
@@ -606,51 +692,152 @@ private fun CoverPane(track: Track, state: PlayerState, app: App, open: Boolean,
         info.animateTo(1f, tween(520, easing = Motion.EmphasizedDecelerate))
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        // Подписи занимают ~130 dp — обложка берёт оставшееся
+    BoxWithConstraints(
+        Modifier.fillMaxSize().let { base ->
+            val swipeScope = rememberCoroutineScope()
+            val coverSwipeX = remember { Animatable(0f) }
+            val swipeThreshold = with(LocalDensity.current) { 64.dp.toPx() }
+            base.draggable(
+                state = rememberDraggableState { delta ->
+                    val stuck = (coverSwipeX.value + delta < 0f && app.player.neighbour(true) == null) ||
+                        (coverSwipeX.value + delta > 0f && app.player.neighbour(false) == null)
+                    swipeScope.launch {
+                        coverSwipeX.snapTo(coverSwipeX.value + if (stuck) delta * 0.25f else delta)
+                    }
+                },
+                orientation = Orientation.Horizontal,
+                onDragStopped = { velocity ->
+                    val dx = coverSwipeX.value
+                    val forward = dx < 0f
+                    val trigger = (abs(dx) > swipeThreshold || abs(velocity) > 650f) && app.player.neighbour(forward) != null
+                    if (trigger) {
+                        if (forward) app.player.next() else app.player.previousItem()
+                    }
+                    swipeScope.launch {
+                        coverSwipeX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 420f))
+                    }
+                },
+            ).graphicsLayer { translationX = coverSwipeX.value }
+        },
+    ) {
         val side = minOf(maxWidth, maxHeight - 150.dp, 440.dp).coerceAtLeast(160.dp)
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            NowPlayingCover(
-                url = track.cover(800),
-                restShape = if (state.playing) Shapes.Cookie12 else Shapes.Square,
-                direction = direction,
-                pulse = { beat.value },
-                spinning = coverSpin && state.playing && open,
-                modifier = Modifier.size(side).onGloballyPositioned { theme.bigCover = it },
-            )
-            Spacer(Modifier.height(20.dp))
-            Text(
-                track.title,
-                Modifier.graphicsLayer {
-                    alpha = info.value
-                    translationY = (1 - info.value) * 14.dp.toPx()
-                },
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            // чуть позже названия
-            Column(
-                Modifier.graphicsLayer {
-                    alpha = max(0f, info.value * 1.3f - 0.3f)
-                    translationY = (1 - info.value) * 18.dp.toPx()
-                },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ArtistLink(track, state.error, MaterialTheme.typography.titleMedium, onOpenPage)
-                if (track.album.isNotEmpty()) {
+        if (hasCanvas && canvasEnabled) {
+            // При включенном полноэкранном Canvas: верхняя часть открыта под видео, снизу — компактный мини-блок
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MorphImage(
+                        track.cover(200),
+                        if (state.playing) Shapes.Cookie12 else Shapes.SoftSquare,
+                        Modifier.size(52.dp).onGloballyPositioned { theme.bigCover = it },
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            track.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        ArtistLink(track, state.error, app, MaterialTheme.typography.bodyMedium, onOpenPage)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CanvasTogglePill(enabled = true, onClick = onToggleCanvas)
+                }
+            }
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Box(modifier = Modifier.size(side), contentAlignment = Alignment.Center) {
+                        NowPlayingCover(
+                            url = track.cover(800),
+                            restShape = if (state.playing) Shapes.Cookie12 else Shapes.Square,
+                            direction = direction,
+                            pulse = { beat.value },
+                            spinning = coverSpin && state.playing && open,
+                            modifier = Modifier.fillMaxSize().onGloballyPositioned { theme.bigCover = it },
+                        )
+                    }
+                    Spacer(Modifier.height(20.dp))
                     Text(
-                        track.album,
-                        Modifier.clip(CircleShape).clickable(enabled = track.albumId.isNotEmpty()) { onOpenPage("album:${track.albumId}") }.padding(horizontal = 8.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
+                        track.title,
+                        Modifier.graphicsLayer {
+                            alpha = info.value
+                            translationY = (1 - info.value) * 14.dp.toPx()
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                    // чуть позже названия
+                    Column(
+                        Modifier.graphicsLayer {
+                            alpha = max(0f, info.value * 1.3f - 0.3f)
+                            translationY = (1 - info.value) * 18.dp.toPx()
+                        },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        ArtistLink(track, state.error, app, MaterialTheme.typography.titleMedium, onOpenPage)
+                        if (track.album.isNotEmpty()) {
+                            Text(
+                                track.album,
+                                Modifier.clip(CircleShape).clickable(enabled = track.albumId.isNotEmpty()) { onOpenPage("album:${track.albumId}") }.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (hasCanvas) {
+                    CanvasTogglePill(
+                        enabled = false,
+                        onClick = onToggleCanvas,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 14.dp),
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CanvasTogglePill(enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (enabled) colors.primaryContainer.copy(alpha = 0.92f) else colors.surfaceContainerHigh.copy(alpha = 0.82f),
+        tonalElevation = 4.dp,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Symbol(
+                "movie",
+                size = 15.dp,
+                filled = enabled,
+                tint = if (enabled) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            )
+            Text(
+                "Canvas",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            )
         }
     }
 }
@@ -733,7 +920,7 @@ private class CoverLayer(shape: PolarShape) {
 
 /** Исполнители; нажатие открывает страницу (нескольких — через меню). Вместо них — ошибка, если она есть. */
 @Composable
-private fun ArtistLink(track: Track, error: String, style: TextStyle, onOpenPage: (String) -> Unit) {
+private fun ArtistLink(track: Track, error: String, app: App, style: TextStyle, onOpenPage: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -751,7 +938,7 @@ private fun ArtistLink(track: Track, error: String, style: TextStyle, onOpenPage
             for (artist in track.artistRefs) {
                 DropdownMenuItem(
                     text = { Text(artist.name) },
-                    leadingIcon = { Symbol("person") },
+                    leadingIcon = { ArtistAvatar(artist.id, app, size = 30.dp) },
                     onClick = {
                         menu = false
                         onOpenPage("artist:${artist.id}")

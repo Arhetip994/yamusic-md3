@@ -229,6 +229,8 @@ fun SettingsScreen(app: App, contentPadding: PaddingValues, onOpenConnect: () ->
                         }
                     }
 
+                    SpotifyCanvasSettingsCard(settings)
+
                     SettingsCard("Офлайн и кэш", "download") {
                         val done by app.downloads.done.collectAsStateWithLifecycle()
                         val pending by app.downloads.pending.collectAsStateWithLifecycle()
@@ -579,4 +581,65 @@ private fun toggleProvider(app: App, id: String, enabled: Boolean) {
         currentEnabled.removeAt(idx)
     }
     settings.enabledLyricsProviders.value = currentEnabled.joinToString(",")
+}
+
+@Composable
+private fun SpotifyCanvasSettingsCard(appSettings: io.github.yaskorinov.yamusic.data.Settings) {
+    val colors = MaterialTheme.colorScheme
+    val spDc by appSettings.spotifySpDc.flow.collectAsStateWithLifecycle()
+    val connected = spDc.isNotBlank()
+    var input by remember(spDc) { mutableStateOf(spDc) }
+    val normalizedInput = remember(input) {
+        input.trim()
+            .removePrefix("sp_dc=")
+            .substringBefore(";")
+            .trim()
+    }
+    val hasChanges = normalizedInput != spDc
+
+    SettingsCard("Spotify Canvas", "movie") {
+        SettingRow(
+            "Зарубежные видео-обложки",
+            if (connected) "sp_dc сохранён — видеошоты для зарубежных треков загружаются из Spotify"
+            else "Вставьте cookie sp_dc из open.spotify.com, чтобы загружать Canvas для зарубежных треков",
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = input,
+            onValueChange = { input = it },
+            label = { Text("sp_dc") },
+            placeholder = { Text("Вставьте значение sp_dc") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.Button(
+                onClick = {
+                    appSettings.spotifySpDc.value = normalizedInput
+                    input = normalizedInput
+                    CanvasResolver.clearCache()
+                },
+                enabled = hasChanges && normalizedInput.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Symbol("check", size = 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Сохранить")
+            }
+            if (connected) {
+                TextButton(
+                    onClick = {
+                        appSettings.spotifySpDc.value = ""
+                        input = ""
+                        CanvasResolver.clearCache()
+                    },
+                ) {
+                    Text("Очистить", color = colors.error)
+                }
+            }
+        }
+    }
 }

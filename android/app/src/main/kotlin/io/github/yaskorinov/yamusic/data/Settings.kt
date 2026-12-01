@@ -88,6 +88,9 @@ class Settings(context: Context) {
     /** Автоматически скачивать играющий трек, если он уже в избранном («Мне нравится»). */
     val autoDownloadLikedOnPlay = bool("autoDownloadLikedOnPlay", true)
 
+    /** Опциональная cookie sp_dc от Spotify для поиска Canvas-видео под иностранные треки. */
+    val spotifySpDc = string("spotifySpDc", "")
+
     /** Автоматически скачивать трек при добавлении в «Мне нравится» (лайке). */
     val autoDownloadOnLike = bool("autoDownloadOnLike", true)
 

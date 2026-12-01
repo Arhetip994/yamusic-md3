@@ -106,7 +106,7 @@ fun LyricsView(track: Track, store: LyricsStore, player: PlayerConnection, playi
 
     Box(modifier, contentAlignment = Alignment.Center) {
         when (val lyrics = state) {
-            is LyricsState.Found -> if (lyrics.trackId == track.id) SyncedLyrics(track, lyrics.lyrics, player, playing)
+            is LyricsState.Found -> if (lyrics.trackId == track.id) SyncedLyrics(track, lyrics.lyrics, store, player, playing)
             is LyricsState.Missing -> if (lyrics.trackId == track.id) {
                 EmptyState(
                     icon = "title",
@@ -123,7 +123,7 @@ fun LyricsView(track: Track, store: LyricsStore, player: PlayerConnection, playi
 }
 
 @Composable
-private fun SyncedLyrics(track: Track, lyrics: Lyrics, player: PlayerConnection, playing: Boolean) {
+private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, player: PlayerConnection, playing: Boolean) {
     val lines = lyrics.lines
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
@@ -132,6 +132,8 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, player: PlayerConnection,
     var selectionMode by remember(track.id) { mutableStateOf(false) }
     var selectedIndices by remember(track.id) { mutableStateOf(setOf<Int>()) }
     var showCardSheet by remember(track.id) { mutableStateOf(false) }
+    val quoteTrigger by store.quoteTrigger.collectAsStateWithLifecycle()
+    var lastTrigger by remember { mutableStateOf(quoteTrigger) }
 
     // Позиция — раз в кадр, пока играет: её читают только заливаемые строки и расчёт номера строки.
     // Плеер время от времени поправляет свою оценку позиции, в том числе назад, — заливка от этого
@@ -251,37 +253,16 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, player: PlayerConnection,
             }
         }
 
-        // Плавающая кнопка «Поделиться текстом» / панель выбора строк
-        if (!selectionMode) {
-            Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    selectionMode = true
-                    val initial = if (active in lines.indices && !lines[active].gap) setOf(active) else emptySet()
-                    selectedIndices = initial
-                },
-                shape = CircleShape,
-                color = colors.surfaceContainerHigh.copy(alpha = 0.88f),
-                tonalElevation = 4.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 6.dp, bottom = 14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Symbol("share", size = 18.dp, tint = colors.primary)
-                    Text(
-                        "Цитата",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                    )
-                }
+        // Панель выбора строк (активируется через «Поделиться → Поделиться цитатой» или долгим нажатием на строку)
+        LaunchedEffect(quoteTrigger) {
+            if (quoteTrigger != lastTrigger) {
+                lastTrigger = quoteTrigger
+                selectionMode = true
+                val initial = if (active in lines.indices && !lines[active].gap) setOf(active) else emptySet()
+                selectedIndices = initial
             }
-        } else {
+        }
+        if (selectionMode) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = colors.surfaceContainerHigh,

@@ -210,6 +210,9 @@ class YandexApi(private val http: OkHttpClient) {
         return AlbumPage(album.toAlbum(), album.volumes.flatten().map { it.toTrack() })
     }
 
+    suspend fun artistCover(id: String): String =
+        call(ArtistBriefDto.serializer(), request("/artists/$id/brief-info")).artist.toArtist().coverUri
+
     suspend fun artist(id: String): ArtistPage {
         val brief = call(ArtistBriefDto.serializer(), request("/artists/$id/brief-info"))
         // В краткой сводке альбомов немного — полный список отдельным запросом, а не вышло — хватит сводки

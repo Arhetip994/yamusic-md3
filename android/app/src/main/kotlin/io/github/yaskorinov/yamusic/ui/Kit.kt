@@ -1,5 +1,12 @@
 package io.github.yaskorinov.yamusic.ui
 
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutCubic
@@ -68,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.yaskorinov.yamusic.App
 import io.github.yaskorinov.yamusic.api.Track
 import io.github.yaskorinov.yamusic.data.Library
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -453,22 +461,83 @@ fun WavyDivider(modifier: Modifier = Modifier) {
     }
 }
 
-/** «Мне нравится» для трека; при лайке — короткий «удар сердца». */
+private val artistAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+/** Мини-аватарка исполнителя с подгрузкой и кэшированием по id. */
+@Composable
+fun ArtistAvatar(
+    artistId: String,
+    app: App,
+    size: Dp = 28.dp,
+    shape: PolarShape = Shapes.Cookie9,
+) {
+    val likedArtists by app.library.likedArtists.collectAsStateWithLifecycle()
+    var coverUri by remember(artistId) {
+        val known = artistAvatarCache[artistId]
+            ?: likedArtists.firstOrNull { it.id == artistId }?.coverUri?.ifEmpty { null }
+        mutableStateOf(known.orEmpty())
+    }
+    LaunchedEffect(artistId) {
+        if (coverUri.isEmpty() && artistId.isNotEmpty() && artistId.all { it.isDigit() }) {
+            val loaded = runCatching { app.api.artistCover(artistId) }.getOrNull().orEmpty()
+            if (loaded.isNotEmpty()) {
+                artistAvatarCache[artistId] = loaded
+                coverUri = loaded
+            }
+        }
+    }
+    val url = remember(coverUri) {
+        if (coverUri.isEmpty()) ""
+        else {
+            val raw = if (coverUri.startsWith("http://") || coverUri.startsWith("https://")) coverUri else "https://$coverUri"
+            raw.replace("%%", "200x200")
+        }
+    }
+    MorphImage(url = url, shape = shape, modifier = Modifier.size(size), placeholder = "person")
+}
+
+/** Двойной тактильный «удар сердца» при добавлении трека в избранное. */
+fun vibrateHeartbeat(context: Context) {
+    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+    } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    } ?: return
+    if (!vibrator.hasVibrator()) return
+    val timings = longArrayOf(0, 35, 70, 55)
+    val amplitudes = intArrayOf(0, 140, 0, 235)
+    vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+}
+
+/** «Мне нравится» для трека; при лайке — двойной «удар сердца» (визуально и тактильно). */
 @Composable
 fun LikeButton(track: Track?, library: Library, modifier: Modifier = Modifier, size: Dp = 24.dp) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val likedIds by library.likedIds.collectAsStateWithLifecycle()
     val liked = track != null && track.id in likedIds
     val scale = remember { Animatable(1f) }
     var seen by remember(track?.id) { mutableStateOf(liked) }
     LaunchedEffect(liked) {
         if (liked && !seen) {
-            scale.animateTo(1.22f, tween(110, easing = EaseOutCubic))
-            scale.animateTo(1f, tween(260, easing = Motion.outBack(2.5f)))
+            scale.animateTo(1.18f, tween(80, easing = EaseOutCubic))
+            scale.animateTo(1.02f, tween(60, easing = EaseOutCubic))
+            scale.animateTo(1.26f, tween(90, easing = EaseOutCubic))
+            scale.animateTo(1f, tween(240, easing = Motion.outBack(2.5f)))
         }
         seen = liked
     }
-    IconButton(onClick = { track?.let(library::toggleLike) }, enabled = track != null, modifier = modifier) {
+    IconButton(
+        onClick = {
+            track?.let {
+                if (!liked) vibrateHeartbeat(context)
+                library.toggleLike(it)
+            }
+        },
+        enabled = track != null,
+        modifier = modifier,
+    ) {
         Symbol(
             "favorite",
             Modifier.graphicsLayer {

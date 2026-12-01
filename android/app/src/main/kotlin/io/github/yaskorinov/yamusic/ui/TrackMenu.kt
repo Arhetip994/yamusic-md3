@@ -77,6 +77,7 @@ val LocalTrackMenu = staticCompositionLocalOf<(Track) -> Unit> { {} }
 /** То, что меню просит у главного экрана: он владеет разделами и полноэкранным плеером. */
 class TrackMenuActions(
     val openQueue: () -> Unit,
+    val openLyrics: () -> Unit = {},
     val openSettings: () -> Unit,
     /** Страница вида `album:ID`, `album:ID#TRACK` или `artist:ID`. */
     val openPage: (String) -> Unit,
@@ -147,12 +148,17 @@ fun TrackMenuSheet(track: Track, app: App, state: PlayerState, actions: TrackMen
                             library.createPlaylist(title, track)
                             close()
                         }
-                        "share" -> Share(track, context, onBack = { page = "" }, close = ::close)
+                        "share" -> Share(track, app, state, actions, context, onBack = { page = "" }, close = ::close)
                         "artists" -> {
                             Back("Исполнители") { page = "" }
                             Group {
                                 track.artistRefs.forEachIndexed { index, artist ->
-                                    Item("person", artist.name, at(index, track.artistRefs.size)) { close { actions.openPage("artist:${artist.id}") } }
+                                    Item(
+                                        icon = "person",
+                                        text = artist.name,
+                                        place = at(index, track.artistRefs.size),
+                                        leading = { ArtistAvatar(artist.id, app, size = 32.dp) },
+                                    ) { close { actions.openPage("artist:${artist.id}") } }
                                 }
                             }
                         }
@@ -257,8 +263,17 @@ private fun ColumnScope.NewPlaylist(onBack: () -> Unit, onCreate: (String) -> Un
 }
 
 @Composable
-private fun ColumnScope.Share(track: Track, context: Context, onBack: () -> Unit, close: (() -> Unit) -> Unit) {
+private fun ColumnScope.Share(
+    track: Track,
+    app: App,
+    state: PlayerState,
+    actions: TrackMenuActions,
+    context: Context,
+    onBack: () -> Unit,
+    close: (() -> Unit) -> Unit,
+) {
     val link = if (track.albumId.isEmpty()) "https://music.yandex.ru/track/${track.id}" else "https://music.yandex.ru/album/${track.albumId}/track/${track.id}"
+    val isCurrent = track.id == state.track?.id
     // на Android 13+ система сама показывает, что скопировано, — своего сообщения не нужно
     fun copy(text: String) {
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("YaMusic", text))
@@ -271,6 +286,14 @@ private fun ColumnScope.Share(track: Track, context: Context, onBack: () -> Unit
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
                     .putExtra(Intent.EXTRA_TITLE, "${track.title} — ${track.artists}")
                 context.startActivity(Intent.createChooser(send, null))
+            }
+        }
+        if (isCurrent) {
+            Item("format_quote", "Поделиться цитатой…", Place.Middle) {
+                close {
+                    app.lyrics.requestQuoteSelection()
+                    actions.openLyrics()
+                }
             }
         }
         Item("content_copy", "Скопировать ссылку на трек", if (track.artistRefs.isEmpty()) Place.Last else Place.Middle) { copy(link) }
@@ -319,6 +342,7 @@ private fun Item(
     chosen: Boolean = false,
     more: Boolean = false,
     note: String = "",
+    leading: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -343,7 +367,11 @@ private fun Item(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompositionLocalProvider(LocalContentColor provides content) {
-            Symbol(icon, filled = chosen, tint = if (chosen) colors.onSecondaryContainer else colors.onSurfaceVariant)
+            if (leading != null) {
+                leading()
+            } else {
+                Symbol(icon, filled = chosen, tint = if (chosen) colors.onSecondaryContainer else colors.onSurfaceVariant)
+            }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(text, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)

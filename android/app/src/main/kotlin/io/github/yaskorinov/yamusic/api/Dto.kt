@@ -78,6 +78,7 @@ class TrackDto(
     val contentWarning: String = "",
     val available: Boolean = true,
     val disclaimers: List<String> = emptyList(),
+    val backgroundVideoUri: String = "",
 )
 
 @Serializable

@@ -211,6 +211,11 @@ private fun Home(app: App, playerState: PlayerState, direction: Int) {
             theme.coverCenter()?.let { origin = it }
             expanded = true
         },
+        openLyrics = {
+            playerTab = "lyrics"
+            theme.coverCenter()?.let { origin = it }
+            expanded = true
+        },
         openSettings = {
             expanded = false
             paths = paths.mapIndexed { index, old -> if (index == Tab.Account.ordinal) "" else old }

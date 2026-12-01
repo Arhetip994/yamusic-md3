@@ -2,4 +2,10 @@
 <resources>
     <color name="launcher_background">#1F1B13</color>
     <color name="window_background">#16130B</color>
+    <color name="widget_bg">#242016</color>
+    <color name="widget_surface">#322C1E</color>
+    <color name="widget_primary">#FFD75E</color>
+    <color name="widget_on_primary">#281E00</color>
+    <color name="widget_on_surface">#F5EFE0</color>
+    <color name="widget_on_surface_variant">#CEC6B4</color>
 </resources>

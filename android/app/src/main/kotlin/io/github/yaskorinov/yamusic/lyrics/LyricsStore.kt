@@ -41,6 +41,12 @@ class LyricsStore(
     private val _state = MutableStateFlow<LyricsState>(LyricsState.Idle)
     val state = _state.asStateFlow()
 
+    val quoteTrigger = MutableStateFlow(0)
+
+    fun requestQuoteSelection() {
+        quoteTrigger.value += 1
+    }
+
     private val dir = File(context.cacheDir, "lyrics").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("lyrics", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }

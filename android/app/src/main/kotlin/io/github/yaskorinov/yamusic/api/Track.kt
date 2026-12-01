@@ -23,6 +23,8 @@ data class Track(
     val artistRefs: List<ArtistRef> = emptyList(),
     /** Трек сгенерирован ИИ / нейросетью. */
     val isAi: Boolean = false,
+    /** Видеошот (Canvas) от Яндекс Музыки. */
+    val backgroundVideoUri: String = "",
 ) {
     /** 'id:albumId' — так API лайков и волны однозначно находит трек. */
     val fullId: String get() = if (albumId.isEmpty()) id else "$id:$albumId"
@@ -89,6 +91,7 @@ fun TrackDto.toTrack(): Track {
         available = available,
         artistRefs = artists.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }.map { ArtistRef(it.id, it.name) },
         isAi = isAi,
+        backgroundVideoUri = backgroundVideoUri,
     )
 }
 

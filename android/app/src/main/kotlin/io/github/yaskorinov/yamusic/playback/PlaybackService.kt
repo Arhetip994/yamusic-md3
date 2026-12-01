@@ -31,6 +31,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.yaskorinov.yamusic.App
 import io.github.yaskorinov.yamusic.MainActivity
+import io.github.yaskorinov.yamusic.widget.YaMusicWidget
 import java.nio.ByteBuffer
 
 /**
@@ -59,6 +60,15 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(Recovery(player))
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                YaMusicWidget.update(this@PlaybackService, mediaItem?.toTrack(), player.isPlaying)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                YaMusicWidget.update(this@PlaybackService, player.currentMediaItem?.toTrack(), isPlaying)
+            }
+        })
         app.tracker = PlaybackTracker(player, listOf(app.reporter, app.wave, app.stats))
         crossfader = Crossfader(this, player, mediaSources, audio, app.settings) { app.tracker }
 
@@ -67,6 +77,24 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         session = MediaSession.Builder(this, player).setCallback(Callback()).setSessionActivity(open).build()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val player = session?.player
+        when (intent?.action) {
+            YaMusicWidget.ACTION_PLAY_PAUSE -> if (player != null) {
+                if (player.isPlaying) {
+                    player.pause()
+                } else if (player.mediaItemCount > 0) {
+                    player.play()
+                } else {
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            YaMusicWidget.ACTION_NEXT -> player?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() }
+            YaMusicWidget.ACTION_PREV -> player?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() }
+        }
+        return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

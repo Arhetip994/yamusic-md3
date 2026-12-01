@@ -51,6 +51,7 @@ fun Track.toMediaItem(context: PlayContext): MediaItem {
         putLong("durationMs", durationMs)
         putBoolean("explicit", explicit)
         putBoolean("isAi", isAi)
+        putString("backgroundVideoUri", backgroundVideoUri)
         putStringArrayList("artistIds", ArrayList(artistRefs.map { it.id }))
         putStringArrayList("artistNames", ArrayList(artistRefs.map { it.name }))
     }
@@ -80,5 +81,6 @@ fun MediaItem.toTrack(): Track {
         artistRefs = extras?.getStringArrayList("artistIds").orEmpty()
             .zip(extras?.getStringArrayList("artistNames").orEmpty()) { id, name -> ArtistRef(id, name) },
         isAi = extras?.getBoolean("isAi") ?: false,
+        backgroundVideoUri = extras?.getString("backgroundVideoUri").orEmpty(),
     )
 }
