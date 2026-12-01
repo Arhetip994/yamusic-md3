@@ -170,48 +170,6 @@ jobs:
             target/dist/YaMusic-*-portable.zip
           if-no-files-found: error
 
-  macos:
-    name: macOS (best effort)
-    needs: meta
-    runs-on: macos-latest
-    continue-on-error: true
-    env:
-      VERSION: ${{ needs.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Homebrew
-        run: brew install mpv dylibbundler sevenzip
-
-      - name: Кэш Qt
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/Qt/${{ env.QT_VERSION }}/macos
-          key: qt-${{ env.QT_VERSION }}-macos-${{ hashFiles('.github/scripts/install_qt.py') }}
-
-      - name: Qt ${{ env.QT_VERSION }}
-        run: |
-          read -ra addons <<< "$QT_ADDONS"
-          python3 .github/scripts/install_qt.py --host mac --version "$QT_VERSION" \
-            --addons "${addons[@]}" --out "$RUNNER_TEMP/Qt/$QT_VERSION/macos" --github
-
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: qt-${{ env.QT_VERSION }}
-
-      - name: cargo build
-        run: cargo build --release -p yamusic
-
-      - name: YaMusic.app и dmg
-        run: bash .github/scripts/package_macos.sh "$VERSION"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: yamusic-macos
-          path: target/dist/*.dmg
-          if-no-files-found: error
-
   android:
     name: Android (APK)
     needs: meta
