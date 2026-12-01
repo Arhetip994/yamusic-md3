@@ -7,15 +7,15 @@
 **Неофициальный клиент Яндекс Музыки в стиле Material 3 Expressive**<br>
 Linux · Windows · Android — тема перекрашивается под обложку каждого трека
 
-[![Последний выпуск](https://img.shields.io/github/v/release/yaskorinov/yamusic-md3?include_prereleases&label=%D0%B2%D1%8B%D0%BF%D1%83%D1%81%D0%BA&color=FFCC00&labelColor=1d1b16)](https://github.com/yaskorinov/yamusic-md3/releases)
-[![Скачивания](https://img.shields.io/github/downloads/yaskorinov/yamusic-md3/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F&color=E8175D&labelColor=1d1b16)](https://github.com/yaskorinov/yamusic-md3/releases)
-[![Release](https://img.shields.io/github/actions/workflow/status/yaskorinov/yamusic-md3/release.yml?label=release&labelColor=1d1b16)](https://github.com/yaskorinov/yamusic-md3/actions/workflows/release.yml)
+[![Последний выпуск](https://img.shields.io/github/v/release/Arhetip994/yamusic-md3?include_prereleases&label=%D0%B2%D1%8B%D0%BF%D1%83%D1%81%D0%BA&color=FFCC00&labelColor=1d1b16)](https://github.com/Arhetip994/yamusic-md3/releases)
+[![Скачивания](https://img.shields.io/github/downloads/Arhetip994/yamusic-md3/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F&color=E8175D&labelColor=1d1b16)](https://github.com/Arhetip994/yamusic-md3/releases)
+[![Release](https://img.shields.io/github/actions/workflow/status/Arhetip994/yamusic-md3/release.yml?label=release&labelColor=1d1b16)](https://github.com/Arhetip994/yamusic-md3/actions/workflows/release.yml)
 <br>
 ![Rust](https://img.shields.io/badge/Rust-cxx--qt-CE412B?logo=rust&logoColor=white&labelColor=1d1b16)
 ![Qt](https://img.shields.io/badge/Qt-6.12%20QML-41CD52?logo=qt&logoColor=white&labelColor=1d1b16)
 ![Kotlin](https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-7F52FF?logo=kotlin&logoColor=white&labelColor=1d1b16)
 
-[**Скачать**](https://github.com/yaskorinov/yamusic-md3/releases/latest) ·
+[**Скачать**](https://github.com/Arhetip994/yamusic-md3/releases/latest) ·
 [Что добавлено](#что-добавлено-в-этом-форке) ·
 [Возможности](#возможности) ·
 [Скриншоты](#скриншоты) ·
@@ -143,7 +143,7 @@ MPRIS на Linux, значок в трее (закрытие окна пряче
 | **Android** 13+ | `YaMusic-<версия>-android.apk` | отдельный нативный клиент |
 | macOS | `YaMusic-<версия>-macos-*.dmg` | экспериментально, сборка «как получится» |
 
-Всё лежит на странице [**Releases**](https://github.com/yaskorinov/yamusic-md3/releases/latest).
+Всё лежит на странице [**Releases**](https://github.com/Arhetip994/yamusic-md3/releases/latest).
 
 > [!TIP]
 > **Вход.** При первом запуске откройте «Аккаунт» — программа покажет код, его нужно ввести на
@@ -170,7 +170,7 @@ chmod +x YaMusic-*-x86_64.AppImage
 **Сборка из исходников одной командой** (x86_64 или aarch64):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yaskorinov/yamusic-md3/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Arhetip994/yamusic-md3/main/install.sh | bash
 ```
 
 Скрипт поставит недостающие системные пакеты (спросит разрешение и пароль sudo), скачает программу в
