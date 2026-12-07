@@ -1,6 +1,7 @@
 //! QML-синглтоны YaMusic.Core (владелец — агент «bridges»). Каждый файл с #[cxx_qt::bridge]
 //! подхватывается build.rs автоматически; здесь — объявления модулей и общие помощники мостов.
 pub mod auth;
+pub mod canvas;
 pub mod catalog;
 pub mod connect;
 pub mod data;

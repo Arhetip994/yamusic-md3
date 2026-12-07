@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
-use ym_api::items::{PlaylistItem, TrackItem};
+use ym_api::items::{PlaylistItem, ServerTopArtistItem, TrackItem, YearResultsBanner};
 use ym_api::models::{Playlist, TrackShort};
 use ym_api::{ApiError, YmClient};
 
@@ -67,6 +67,7 @@ pub enum LibraryEvent {
     /// Короткое сообщение для пользователя (меню трека): «Добавлено в «X»», «Плейлист «X» создан», «Волна закреплена»…
     Notice(String),
     Feedback { kind: FeedbackKind, track: TrackItem },
+    ServerStatsChanged,
 }
 
 /// Устаревшая ревизия плейлиста: 412, 409 или 400 wrong-revision.
@@ -117,6 +118,9 @@ struct State {
     /// сиды закреплённых волн (несколько сидов — через запятую)
     pins: HashSet<String>,
     pins_revision: u64,
+    server_top_artists: Vec<ServerTopArtistItem>,
+    history_tracks: Vec<TrackItem>,
+    year_results: Option<YearResultsBanner>,
 }
 
 pub struct LibraryService {
@@ -204,7 +208,49 @@ impl LibraryService {
             }
         });
 
+        let (this, c) = (me.clone(), client.clone());
         self.rt.spawn(async move { me.load_pins(&client, epoch).await });
+
+        let (this2, c2) = (this.clone(), c.clone());
+        self.rt.spawn(async move { this2.load_server_stats(&c2, epoch).await });
+    }
+
+    async fn load_server_stats(&self, client: &YmClient, epoch: u64) {
+        if let Ok(top) = client.personal_top_artists().await
+            && !top.is_empty()
+        {
+            self.with_current(epoch, |st, ev| {
+                st.server_top_artists = top;
+                ev(LibraryEvent::ServerStatsChanged);
+            });
+        }
+        if let Some(banner) = client.year_results_banner().await {
+            self.with_current(epoch, |st, ev| {
+                st.year_results = Some(banner);
+                ev(LibraryEvent::ServerStatsChanged);
+            });
+        }
+        if let Ok(history) = client.recent_history_tracks(50).await
+            && !history.is_empty()
+        {
+            let items: Vec<TrackItem> = history.iter().map(TrackItem::from_track).collect();
+            self.with_current(epoch, |st, ev| {
+                st.history_tracks = items;
+                ev(LibraryEvent::ServerStatsChanged);
+            });
+        }
+    }
+
+    pub fn server_top_artists(&self) -> Vec<ServerTopArtistItem> {
+        lock(&self.state).server_top_artists.clone()
+    }
+
+    pub fn history_tracks(&self) -> Vec<TrackItem> {
+        lock(&self.state).history_tracks.clone()
+    }
+
+    pub fn year_results(&self) -> Option<YearResultsBanner> {
+        lock(&self.state).year_results.clone()
     }
 
     async fn load_liked(&self, client: &YmClient, uid: i64, epoch: u64) -> Result<(), ApiError> {
@@ -631,6 +677,12 @@ impl LibraryService {
             st.pins.clear();
             st.pins_revision += 1;
             self.emit(LibraryEvent::PinsChanged);
+        }
+        if !st.server_top_artists.is_empty() || !st.history_tracks.is_empty() || st.year_results.is_some() {
+            st.server_top_artists.clear();
+            st.history_tracks.clear();
+            st.year_results = None;
+            self.emit(LibraryEvent::ServerStatsChanged);
         }
     }
 

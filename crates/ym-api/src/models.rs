@@ -87,6 +87,14 @@ fn lenient_i64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>
     })
 }
 
+fn lenient_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    })
+}
+
 /// Строка или число (→ строка); прочее — None.
 fn lenient_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     Ok(match Value::deserialize(deserializer)? {
@@ -313,6 +321,8 @@ pub struct Track {
     pub kind: Option<String>,
     #[serde(deserialize_with = "lenient_obj")]
     pub lyrics_info: Option<LyricsInfo>,
+    #[serde(deserialize_with = "lenient_string")]
+    pub background_video_uri: Option<String>,
 }
 
 impl Track {
@@ -528,6 +538,22 @@ pub struct ArtistBriefInfo {
 pub struct ArtistAlbums {
     #[serde(deserialize_with = "lenient_vec")]
     pub albums: Option<Vec<Album>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersonalTopArtistItem {
+    #[serde(deserialize_with = "lenient_obj")]
+    pub artist: Option<Artist>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub listen_time_seconds: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersonalTopArtists {
+    #[serde(deserialize_with = "lenient_vec")]
+    pub artists: Option<Vec<PersonalTopArtistItem>>,
 }
 
 /// GET /get-file-info → downloadInfo

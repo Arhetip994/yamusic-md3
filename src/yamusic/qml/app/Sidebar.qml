@@ -49,7 +49,8 @@ Item {
     readonly property var sections: [
         { name: "search", icon: "search", text: "Поиск" },
         { name: "wave", icon: "graphic_eq", text: "Моя волна" },
-        { name: "liked", icon: "favorite", text: "Мне нравится" }
+        { name: "liked", icon: "favorite", text: "Мне нравится" },
+        { name: "yearResults", icon: "auto_awesome", text: "Итоги года" }
     ]
 
     implicitWidth: drawer ? 0 : compact ? railWidth : expandedWidth

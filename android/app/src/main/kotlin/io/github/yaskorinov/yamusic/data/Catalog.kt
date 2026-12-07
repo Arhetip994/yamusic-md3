@@ -29,6 +29,7 @@ class ArtistData {
     val info = MutableStateFlow<Artist?>(null)
     val albums = MutableStateFlow<List<Album>>(emptyList())
     val popular = TrackList()
+    val allTracks = TrackList()
 }
 
 /** Каталог: поиск, страницы альбомов и исполнителей. */
@@ -85,6 +86,23 @@ class Catalog(private val scope: CoroutineScope, private val api: YandexApi) {
             data.info.value = page.artist
             data.albums.value = page.albums
             data.popular.tracks.value = page.popular.distinctBy { it.id }
+        }
+        return data
+    }
+
+    /** Все треки исполнителя для экрана «Все песни». */
+    fun artistAllTracks(id: String, reload: Boolean = false): ArtistData {
+        val data = artists.getOrPut(id) { ArtistData() }
+        if (data.allTracks.tracks.value.isEmpty() || reload) {
+            load(data.allTracks) {
+                if (data.info.value == null) {
+                    val page = api.artist(id)
+                    data.info.value = page.artist
+                    data.albums.value = page.albums
+                    data.popular.tracks.value = page.popular.distinctBy { it.id }
+                }
+                data.allTracks.tracks.value = api.artistTracks(id)
+            }
         }
         return data
     }

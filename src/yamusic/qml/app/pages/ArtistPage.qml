@@ -97,6 +97,13 @@ Page {
                         size: "m"
                         onClicked: Wave.playStation("artist:" + page.artistId, page.info.name ?? "")
                     }
+                    Button {
+                        text: "Все песни"
+                        icon: "queue_music"
+                        style: "tonal"
+                        size: "m"
+                        onClicked: Catalog.openArtistTracks(page.artistId)
+                    }
                 }
             }
         }

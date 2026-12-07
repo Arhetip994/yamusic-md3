@@ -84,6 +84,8 @@ pub struct TrackItem {
     pub explicit: bool,
     /// available != false
     pub available: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub background_video_uri: String,
 }
 
 impl TrackItem {
@@ -102,6 +104,7 @@ impl TrackItem {
             duration_ms: track.duration_ms.unwrap_or(0),
             explicit: track.content_warning.as_deref() == Some("explicit"),
             available: track.available != Some(false),
+            background_video_uri: track.background_video_uri.clone().unwrap_or_default(),
         }
     }
 
@@ -293,6 +296,35 @@ impl ArtistInfo {
         }
     }
 
+    pub fn to_row(&self) -> serde_json::Map<String, serde_json::Value> {
+        to_map(self)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServerTopArtistItem {
+    pub artist_id: String,
+    pub name: String,
+    pub cover: String,
+    pub listen_time_seconds: f64,
+}
+
+impl ServerTopArtistItem {
+    pub fn to_row(&self) -> serde_json::Map<String, serde_json::Value> {
+        to_map(self)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YearResultsBanner {
+    pub title: String,
+    pub url: String,
+    pub button_color: String,
+}
+
+impl YearResultsBanner {
     pub fn to_row(&self) -> serde_json::Map<String, serde_json::Value> {
         to_map(self)
     }

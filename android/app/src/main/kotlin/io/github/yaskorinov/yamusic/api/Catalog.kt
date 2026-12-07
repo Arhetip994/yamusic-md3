@@ -24,6 +24,23 @@ data class Artist(val id: String, val name: String, val coverUri: String) {
     fun cover(side: Int = 300): String = coverUrl(coverUri, side)
 }
 
+@Serializable
+data class ServerTopArtist(
+    val id: String,
+    val name: String,
+    val coverUri: String = "",
+    val listenTimeSeconds: Double = 0.0,
+) {
+    fun cover(side: Int = 200): String = coverUrl(coverUri, side)
+}
+
+@Serializable
+data class YearResultsBanner(
+    val title: String,
+    val url: String,
+    val buttonColor: String = "",
+)
+
 class AlbumPage(val album: Album, val tracks: List<Track>)
 
 class ArtistPage(val artist: Artist, val popular: List<Track>, val albums: List<Album>)

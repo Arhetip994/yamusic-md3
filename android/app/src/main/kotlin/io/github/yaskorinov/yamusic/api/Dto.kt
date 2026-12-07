@@ -187,6 +187,18 @@ class ArtistBriefDto(
 class ArtistAlbumsDto(val albums: List<AlbumDto> = emptyList())
 
 @Serializable
+class ArtistTracksDto(val tracks: List<TrackDto> = emptyList())
+
+@Serializable
+class PersonalTopArtistsDto(val artists: List<PersonalTopArtistItemDto> = emptyList())
+
+@Serializable
+class PersonalTopArtistItemDto(
+    val artist: ArtistDto = ArtistDto(),
+    val listenTimeSeconds: Double = 0.0,
+)
+
+@Serializable
 class SearchDto(
     val tracks: SearchBlockDto<TrackDto> = SearchBlockDto(),
     val albums: SearchBlockDto<AlbumDto> = SearchBlockDto(),

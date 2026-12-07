@@ -437,6 +437,80 @@ Page {
     }
 
     SettingsCard {
+        id: canvasCard
+        title: "Spotify Canvas"
+        icon: "movie"
+
+        property bool showSpDc: false
+
+        SettingRow {
+            title: "Видеошоты (Canvas) через Spotify"
+            description: Settings.spotifySpDc.trim() !== ""
+                ? "Cookie sp_dc сохранён — для зарубежных треков ищутся видеошоты в Spotify"
+                : "Вставьте cookie sp_dc с open.spotify.com, чтобы загружать Canvas для зарубежных треков"
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            SearchField {
+                id: spDcField
+                Layout.fillWidth: true
+                leadingIcon: "key"
+                placeholder: "Вставьте значение sp_dc"
+                echoMode: canvasCard.showSpDc ? TextInput.Normal : TextInput.Password
+                Component.onCompleted: text = Settings.spotifySpDc
+                Connections {
+                    target: Settings
+                    function onSpotifySpDcChanged() {
+                        if (spDcField.text !== Settings.spotifySpDc)
+                            spDcField.text = Settings.spotifySpDc
+                    }
+                }
+                onAccepted: t => Settings.spotifySpDc = t.trim().replace(/^sp_dc=/, "")
+            }
+
+            IconButton {
+                icon: canvasCard.showSpDc ? "visibility_off" : "visibility"
+                style: "standard"
+                onClicked: canvasCard.showSpDc = !canvasCard.showSpDc
+            }
+
+            Button {
+                text: "Сохранить"
+                style: "tonal"
+                size: "s"
+                onClicked: Settings.spotifySpDc = spDcField.text.trim().replace(/^sp_dc=/, "")
+            }
+
+            Button {
+                visible: Settings.spotifySpDc.trim() !== "" || spDcField.text.trim() !== ""
+                text: "Очистить"
+                style: "outlined"
+                size: "s"
+                icon: "delete_outline"
+                onClicked: {
+                    spDcField.text = ""
+                    Settings.spotifySpDc = ""
+                    Canvas.clearCache()
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Button {
+                text: "Сбросить кэш Canvas"
+                style: "text"
+                size: "xs"
+                icon: "cleaning_services"
+                onClicked: Canvas.clearCache()
+            }
+        }
+    }
+
+    SettingsCard {
         title: "Окно"
         icon: "web_asset"
 

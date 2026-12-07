@@ -17,9 +17,11 @@ use serde_json::{Value, json};
 
 use crate::diff::DiffOp;
 use crate::error::{ApiError, Result};
+use crate::items::{COVER_SIZE, ServerTopArtistItem, YearResultsBanner, cover_url};
 use crate::models::{
-    AccountStatus, Album, ArtistAlbums, ArtistBriefInfo, DeviceCode, DownloadInfo, FileInfo, LegacyDownloadInfo,
-    LikesLibrary, OAuthToken, Pin, PinsList, Playlist, RotorSession, Search, Track, TrackLyrics, TrackShort, TracksList,
+    AccountStatus, Album, ArtistAlbums, ArtistBriefInfo, DeviceCode, DownloadInfo, FileInfo, IdString,
+    LegacyDownloadInfo, LikesLibrary, OAuthToken, PersonalTopArtists, Pin, PinsList, Playlist, RotorSession, Search,
+    Track, TrackLyrics, TrackShort, TracksList,
 };
 use crate::sign;
 
@@ -228,6 +230,11 @@ impl Call {
         self.api = false;
         self
     }
+
+    fn client(mut self, header: &'static str) -> Self {
+        self.client_header = header;
+        self
+    }
 }
 
 /// bool в форме/запросе — как str(bool) в Python.
@@ -291,6 +298,10 @@ impl YmClient {
 
     pub fn config(&self) -> &ClientConfig {
         &self.inner.config
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.inner.http
     }
 
     /// Тот же HTTP-клиент и настройки, другой токен.
@@ -570,6 +581,136 @@ impl YmClient {
             .get(&format!("/artists/{artist_id}/tracks"))
             .query(vec![("page", page.to_string()), ("page-size", page_size.to_string())]);
         self.call_value(call).await
+    }
+
+    /// Все треки исполнителя: сначала /artists/{id}/track-ids + /tracks, резервно /artists/{id}/tracks.
+    pub async fn artist_all_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
+        let mut seen = std::collections::HashSet::new();
+        if let Ok(ids) = self.call_list::<IdString>(self.get(&format!("/artists/{artist_id}/track-ids"))).await {
+            let id_strings: Vec<String> = ids.into_iter().map(|i| i.0).filter(|s| !s.is_empty()).take(200).collect();
+            if !id_strings.is_empty() {
+                let mut out = Vec::new();
+                for chunk in id_strings.chunks(100) {
+                    if let Ok(part) = self.tracks(chunk).await {
+                        for t in part {
+                            let id = t.id.as_ref().map(|x| x.0.clone()).unwrap_or_default();
+                            if !id.is_empty() && seen.insert(id) {
+                                out.push(t);
+                            }
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return Ok(out);
+                }
+            }
+        }
+        let val = self.artists_tracks(artist_id, 0, 100).await?;
+        let raw_tracks = val.get("tracks").cloned().unwrap_or(Value::Array(Vec::new()));
+        let tracks: Vec<Track> = serde_json::from_value(raw_tracks).unwrap_or_default();
+        Ok(tracks
+            .into_iter()
+            .filter(|t| {
+                t.id.as_ref()
+                    .map(|x| !x.0.is_empty() && seen.insert(x.0.clone()))
+                    .unwrap_or(false)
+            })
+            .collect())
+    }
+
+    /// GET /personal/top/artists/month — серверный топ исполнителей за месяц.
+    pub async fn personal_top_artists(&self) -> Result<Vec<ServerTopArtistItem>> {
+        self.need_token()?;
+        let val = self
+            .call_value(self.get("/personal/top/artists/month").client(DESKTOP_CLIENT_HEADER))
+            .await?;
+        let parsed: PersonalTopArtists = decode(val)?;
+        let out = parsed
+            .artists
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| {
+                let a = item.artist?;
+                let name = a.name.unwrap_or_default();
+                if name.is_empty() {
+                    return None;
+                }
+                let id = a.id.map(|i| i.0).unwrap_or_default();
+                let uri = a
+                    .cover
+                    .as_ref()
+                    .and_then(|c| c.best_uri())
+                    .or(a.og_image.as_deref());
+                Some(ServerTopArtistItem {
+                    artist_id: id,
+                    name,
+                    cover: cover_url(uri, COVER_SIZE),
+                    listen_time_seconds: item.listen_time_seconds.unwrap_or(0.0),
+                })
+            })
+            .collect();
+        Ok(out)
+    }
+
+    /// GET /landing/special-header или /dynamic-pages/main-page-communication — баннер «Итогов года».
+    pub async fn year_results_banner(&self) -> Option<YearResultsBanner> {
+        if self.inner.token.is_none() {
+            return None;
+        }
+        if let Some(val) = self
+            .send_optional_value(self.get("/landing/special-header").client(DESKTOP_CLIENT_HEADER))
+            .await
+            && let Some(banner) = parse_special_header(&val)
+        {
+            return Some(banner);
+        }
+        if let Some(val) = self
+            .send_optional_value(self.get("/dynamic-pages/main-page-communication").client(DESKTOP_CLIENT_HEADER))
+            .await
+            && let Some(banner) = find_year_results_in_json(&val, "")
+        {
+            return Some(banner);
+        }
+        None
+    }
+
+    /// GET /music-history?fullModelsCount=50 — серверная история прослушиваний.
+    pub async fn recent_history_tracks(&self, limit: usize) -> Result<Vec<Track>> {
+        self.need_token()?;
+        let Some(val) = self
+            .send_optional_value(
+                self.get("/music-history")
+                    .query(vec![("fullModelsCount", limit.to_string())])
+                    .client(DESKTOP_CLIENT_HEADER),
+            )
+            .await
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(tabs) = val.get("historyTabs") else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut missing_ids = Vec::new();
+        let mut seen_missing = std::collections::HashSet::new();
+        collect_history_tracks(tabs, &mut found, &mut seen, &mut missing_ids, &mut seen_missing);
+        if !missing_ids.is_empty() && found.len() < limit {
+            let take_n = (limit - found.len()).min(missing_ids.len());
+            for chunk in missing_ids[..take_n].chunks(100) {
+                if let Ok(extra) = self.tracks(chunk).await {
+                    for t in extra {
+                        if let Some(id) = t.id.as_ref().map(|x| x.0.as_str()).filter(|s| !s.is_empty())
+                            && seen.insert(id.to_owned())
+                        {
+                            found.push(t);
+                        }
+                    }
+                }
+            }
+        }
+        found.truncate(limit);
+        Ok(found)
     }
 
     /// GET /search?text=…&nocorrect=False&type=…&page=0&playlist-in-best=True
@@ -870,6 +1011,156 @@ impl YmClient {
     /// Ответ не нужен ("ok" или объект).
     async fn call_unit(&self, call: Call) -> Result<()> {
         self.send(&call).await.map(drop)
+    }
+
+    async fn send_optional_value(&self, call: Call) -> Option<Value> {
+        let bytes = self.send(&call).await.ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        unwrap_envelope(text.trim()).ok()
+    }
+}
+
+fn normalize_web_url(raw: &str) -> String {
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw.to_owned()
+    } else if raw.starts_with('/') {
+        format!("https://music.yandex.ru{raw}")
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn parse_special_header(val: &Value) -> Option<YearResultsBanner> {
+    let obj = val.as_object()?;
+    let button = obj.get("button")?.as_object()?;
+    let title = button
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("title").and_then(Value::as_str))
+        .unwrap_or_default()
+        .trim();
+    let action = button.get("action").and_then(Value::as_object);
+    let raw_url = action
+        .and_then(|a| a.get("weblink").or_else(|| a.get("deeplink")))
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("url").and_then(Value::as_str))
+        .unwrap_or_default()
+        .trim();
+    if title.is_empty() || raw_url.is_empty() {
+        return None;
+    }
+    let color = obj
+        .get("darkTheme")
+        .and_then(Value::as_object)
+        .and_then(|t| t.get("buttonColor"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    Some(YearResultsBanner { title: title.to_owned(), url: normalize_web_url(raw_url), button_color: color })
+}
+
+fn find_year_results_in_json(val: &Value, fallback_title: &str) -> Option<YearResultsBanner> {
+    match val {
+        Value::Object(map) => {
+            let title = map
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback_title);
+            let link = map
+                .get("action")
+                .and_then(Value::as_object)
+                .and_then(|a| a.get("weblink"))
+                .and_then(Value::as_str)
+                .or_else(|| map.get("weblink").and_then(Value::as_str))
+                .or_else(|| map.get("url").and_then(Value::as_str));
+            if let Some(link) = link.filter(|s| !s.is_empty()) {
+                let u = link.to_lowercase();
+                let t = title.to_lowercase();
+                if u.contains("year") || u.contains("itogi") || u.contains("rewind") || u.contains("202")
+                    || t.contains("итог") || t.contains("мой 202") || t.contains("за год")
+                {
+                    return Some(YearResultsBanner {
+                        title: if title.is_empty() { "Итоги года".to_owned() } else { title.to_owned() },
+                        url: normalize_web_url(link),
+                        button_color: String::new(),
+                    });
+                }
+            }
+            map.values().find_map(|v| find_year_results_in_json(v, title))
+        }
+        Value::Array(arr) => arr.iter().find_map(|v| find_year_results_in_json(v, fallback_title)),
+        _ => None,
+    }
+}
+
+fn collect_history_tracks(
+    node: &Value,
+    found: &mut Vec<Track>,
+    seen: &mut std::collections::HashSet<String>,
+    missing_ids: &mut Vec<String>,
+    seen_missing: &mut std::collections::HashSet<String>,
+) {
+    match node {
+        Value::Array(arr) => arr.iter().for_each(|v| collect_history_tracks(v, found, seen, missing_ids, seen_missing)),
+        Value::Object(map) => {
+            if let Some(items) = map.get("items").and_then(Value::as_array) {
+                items.iter().for_each(|v| collect_history_tracks(v, found, seen, missing_ids, seen_missing));
+                return;
+            }
+            if let Some(tracks_arr) = map.get("tracks").and_then(Value::as_array) {
+                tracks_arr.iter().for_each(|v| collect_history_tracks(v, found, seen, missing_ids, seen_missing));
+                return;
+            }
+            let full_obj = map
+                .get("data")
+                .and_then(|d| d.get("fullModel"))
+                .or_else(|| map.get("fullModel"))
+                .or_else(|| map.get("track"))
+                .or_else(|| (map.contains_key("title") && map.contains_key("id")).then_some(node));
+            if let Some(obj) = full_obj
+                && let Ok(track) = serde_json::from_value::<Track>(obj.clone())
+                && let Some(id) = track.id.as_ref().map(|x| x.0.as_str()).filter(|s| !s.is_empty())
+                && track.title.as_deref().is_some_and(|s| !s.is_empty())
+            {
+                if seen.insert(id.to_owned()) {
+                    found.push(track);
+                }
+                return;
+            }
+            let tid_obj = map
+                .get("data")
+                .and_then(|d| d.get("trackId"))
+                .or_else(|| map.get("trackId"));
+            let raw_id = tid_obj
+                .and_then(|t| t.get("id"))
+                .or_else(|| map.get("trackId"))
+                .or_else(|| map.get("id"))
+                .and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+            let album_id = tid_obj
+                .and_then(|t| t.get("albumId"))
+                .and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if let Some(raw_id) = raw_id.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+                let full_id = if album_id.is_empty() { raw_id.clone() } else { format!("{raw_id}:{album_id}") };
+                if !seen.contains(&raw_id) && seen_missing.insert(raw_id) {
+                    missing_ids.push(full_id);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

@@ -84,7 +84,7 @@ Item {
 
         Label {
             visible: root.number > 0
-            Layout.preferredWidth: 28
+            Layout.preferredWidth: Math.max(28, implicitWidth)
             text: root.number
             type: "bodyMedium"
             color: Theme.fgSurfaceVariant

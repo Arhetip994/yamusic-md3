@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -408,11 +409,12 @@ fun TrackRow(
         if (number != null) {
             Text(
                 number.toString(),
-                Modifier.width(24.dp).padding(end = 2.dp),
+                Modifier.widthIn(min = 28.dp).padding(end = 2.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.End,
                 maxLines = 1,
+                softWrap = false,
             )
             Spacer(Modifier.width(10.dp))
         }

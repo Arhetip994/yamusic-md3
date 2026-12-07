@@ -593,6 +593,7 @@ async fn execute_command(cmd: ConnectCommand) {
                     duration_ms: track.duration_ms,
                     explicit: false,
                     available: true,
+                    background_video_uri: String::new(),
                 };
                 let pos = cmd.position_ms.unwrap_or(0);
                 tracing::info!("Transferring playback to desktop: {} at {}ms", track_item.title, pos);

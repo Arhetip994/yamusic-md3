@@ -3,6 +3,7 @@
 //! Всё, что в Python работало независимо от QML (учёт прослушиваний, обратная связь волне, MPRIS,
 //! громкость/качество/переход из настроек), запускается здесь, в [`Services::start`].
 pub mod auth;
+pub mod canvas;
 pub mod catalog;
 pub mod glue;
 pub mod library;
@@ -22,6 +23,7 @@ use ym_platform::{SettingKey, SettingsStore, TokenStore};
 use ym_player::{PlayerConfig, PlayerHandle, Quality};
 
 pub use auth::{Account, AuthEvent, AuthService, AuthSnapshot, AuthState};
+pub use canvas::{CanvasEvent, CanvasService};
 pub use catalog::{AlbumPage, ArtistPage, CatalogService, SearchBest, SearchKind, SearchResults, SearchTotals};
 pub use library::{FeedbackKind, LibraryEvent, LibraryService, PlaylistKey};
 pub use lyrics::{LyricsService, LyricsSnapshot, LyricsStatus};
@@ -73,6 +75,7 @@ pub struct Services {
     pub catalog: Arc<CatalogService>,
     pub wave: Arc<WaveService>,
     pub lyrics: Arc<LyricsService>,
+    pub canvas: Arc<CanvasService>,
     pub player: ym_player::PlayerHandle,
     app_requests: broadcast::Sender<AppRequest>,
     /// остановка MPRIS при выходе (Some — сервер запускался)
@@ -113,6 +116,7 @@ impl Services {
         );
         let fetcher = ym_lyrics::LyricsFetcher::new(ym_platform::dirs::cache_subdir("lyrics"));
         let lyrics = LyricsService::new(rt.clone(), auth.clone(), player.clone(), fetcher, settings.clone());
+        let canvas = CanvasService::new(rt.clone(), settings.clone());
         reporter::spawn(rt, auth.clone(), player.clone(), options.no_report);
         glue::spawn_settings_glue(rt, settings.clone(), player.clone());
 
@@ -130,6 +134,7 @@ impl Services {
             catalog,
             wave,
             lyrics,
+            canvas,
             player,
             app_requests,
             mpris: Arc::new(Mutex::new(mpris)),

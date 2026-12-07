@@ -21,7 +21,18 @@ Item {
     // Раскладка (одна колонка / две) меняется не мгновенно, а «сквозным затуханием» MD3:
     // старая гаснет, раскладка переключается, новая проявляется с лёгким увеличением
     property bool layoutCompact: false
-    Component.onCompleted: layoutCompact = compact
+    readonly property bool hasCanvas: Canvas.trackId === Player.trackId && Canvas.uri !== ""
+    readonly property bool showFullCanvas: root.open && hasCanvas && Canvas.enabled
+
+    Component.onCompleted: {
+        layoutCompact = compact
+        if (Player.hasTrack)
+            Canvas.resolve(Player.track)
+    }
+    Connections {
+        target: Player
+        function onTrackChanged() { Canvas.resolve(Player.track) }
+    }
     onCompactChanged: {
         if (open && visible) {
             fadeThrough.restart()
@@ -135,7 +146,26 @@ Item {
             blur: Settings.nowPlayingBlur
             flow: Settings.nowPlayingDrift
             followTheme: Settings.accentFromCover
-            running: root.visible && Player.playing
+            running: root.visible && Player.playing && !root.showFullCanvas
+        }
+
+        // Полноэкранный Canvas-видеошот поверх фона (без размытия; с читаемой вуалью)
+        CanvasVideo {
+            anchors.fill: parent
+            source: Canvas.uri
+            active: root.showFullCanvas && root.visible
+            visible: opacity > 0.001
+            opacity: root.showFullCanvas ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 320 } }
+        }
+
+        // Дополнительное мягкое затемнение, чтобы текст песни и очередь отлично читались поверх видео
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.surface
+            opacity: root.showFullCanvas ? (root.tab === "lyrics" ? 0.54 : 0.36) : 0
+            visible: opacity > 0.001
+            Behavior on opacity { NumberAnimation { duration: 280 } }
         }
         Rectangle {
             anchors.fill: parent
@@ -156,6 +186,14 @@ Item {
             spacing: 12
             IconButton { icon: "keyboard_arrow_down"; style: "tonal"; onClicked: root.hide() }
             Item { Layout.fillWidth: true }
+            Button {
+                visible: root.hasCanvas
+                text: Canvas.enabled ? "Canvas вкл" : "Canvas"
+                icon: "movie"
+                style: Canvas.enabled ? "tonal" : "outlined"
+                size: "s"
+                onClicked: Canvas.toggle()
+            }
             ButtonGroup {
                 model: [{ icon: "title" }, { icon: "queue_music" }]
                 autoSelect: false
@@ -232,6 +270,8 @@ Item {
                     Layout.preferredWidth: s
                     Layout.preferredHeight: s
                     Layout.bottomMargin: root.layoutCompact ? 12 : 20
+                    opacity: root.showFullCanvas ? 0 : 1
+                    Behavior on opacity { NumberAnimation { duration: 280 } }
                     source: Player.cover.replace("400x400", "800x800")
                     restShape: Player.playing ? "cookie12" : "square"
                     direction: Player.direction

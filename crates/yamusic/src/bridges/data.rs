@@ -41,12 +41,16 @@ pub mod qobject {
         #[qproperty(bool, loading, READ, NOTIFY = changed)]
         #[qproperty(QString, error_text, cxx_name = "errorText", READ, NOTIFY = changed)]
         #[qproperty(*mut QObject, popular, READ = popular_ptr, CONSTANT)]
+        #[qproperty(*mut QObject, all_tracks, cxx_name = "allTracks", READ = all_tracks_ptr, CONSTANT)]
+        #[qproperty(bool, all_tracks_loading, cxx_name = "allTracksLoading", READ, NOTIFY = changed)]
+        #[qproperty(QString, all_tracks_error, cxx_name = "allTracksError", READ, NOTIFY = changed)]
         #[qproperty(*mut QObject, albums, READ = albums_ptr, CONSTANT)]
         #[qproperty(*mut QObject, also_albums, cxx_name = "alsoAlbums", READ = also_albums_ptr, CONSTANT)]
         #[qproperty(*mut QObject, similar, READ = similar_ptr, CONSTANT)]
         type ArtistData = super::ArtistDataRust;
 
         fn popular_ptr(self: &ArtistData) -> *mut QObject;
+        fn all_tracks_ptr(self: &ArtistData) -> *mut QObject;
         fn albums_ptr(self: &ArtistData) -> *mut QObject;
         fn also_albums_ptr(self: &ArtistData) -> *mut QObject;
         fn similar_ptr(self: &ArtistData) -> *mut QObject;
@@ -153,6 +157,10 @@ pub struct ArtistDataRust {
     loading: bool,
     error_text: QString,
     popular: UniquePtr<DictListModel>,
+    all_tracks: UniquePtr<DictListModel>,
+    all_tracks_loading: bool,
+    all_tracks_error: QString,
+    all_tracks_loaded: bool,
     albums: UniquePtr<DictListModel>,
     also_albums: UniquePtr<DictListModel>,
     similar: UniquePtr<DictListModel>,
@@ -165,6 +173,10 @@ impl Default for ArtistDataRust {
             loading: true,
             error_text: QString::default(),
             popular: DictListModel::create(ModelKind::Track),
+            all_tracks: DictListModel::create(ModelKind::Track),
+            all_tracks_loading: false,
+            all_tracks_error: QString::default(),
+            all_tracks_loaded: false,
             albums: DictListModel::create(ModelKind::Album),
             also_albums: DictListModel::create(ModelKind::Album),
             similar: DictListModel::create(ModelKind::Artist),
@@ -194,6 +206,10 @@ impl qobject::ArtistData {
         model_ptr(&self.popular)
     }
 
+    fn all_tracks_ptr(&self) -> *mut cxx_qt::QObject {
+        model_ptr(&self.all_tracks)
+    }
+
     fn albums_ptr(&self) -> *mut cxx_qt::QObject {
         model_ptr(&self.albums)
     }
@@ -204,6 +220,43 @@ impl qobject::ArtistData {
 
     fn similar_ptr(&self) -> *mut cxx_qt::QObject {
         model_ptr(&self.similar)
+    }
+
+    pub fn has_all_tracks(&self) -> bool {
+        self.all_tracks_loaded
+    }
+
+    pub fn is_all_tracks_loading(&self) -> bool {
+        self.all_tracks_loading
+    }
+
+    pub fn begin_loading_all_tracks(mut self: Pin<&mut Self>) {
+        let mut this = self.as_mut().rust_mut();
+        with_model(&mut this.all_tracks, |m| m.set_loading(true));
+        this.all_tracks_loading = true;
+        this.all_tracks_error = QString::default();
+        self.changed();
+    }
+
+    pub fn set_all_tracks(mut self: Pin<&mut Self>, tracks: Vec<ym_api::items::TrackItem>) {
+        let mut this = self.as_mut().rust_mut();
+        with_model(&mut this.all_tracks, |mut m| {
+            m.as_mut().set_context(context(contexts::ARTIST));
+            m.as_mut().set_loading(false);
+            m.reset_rows(to_rows(&tracks));
+        });
+        this.all_tracks_loaded = true;
+        this.all_tracks_loading = false;
+        this.all_tracks_error = QString::default();
+        self.changed();
+    }
+
+    pub fn set_all_tracks_error(mut self: Pin<&mut Self>, text: &str) {
+        let mut this = self.as_mut().rust_mut();
+        with_model(&mut this.all_tracks, |m| m.set_loading(false));
+        this.all_tracks_loading = false;
+        this.all_tracks_error = QString::from(text);
+        self.changed();
     }
 
     pub fn begin_loading(mut self: Pin<&mut Self>) {

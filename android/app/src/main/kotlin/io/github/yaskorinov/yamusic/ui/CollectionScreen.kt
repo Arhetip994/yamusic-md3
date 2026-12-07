@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.yaskorinov.yamusic.api.Playlist
 import io.github.yaskorinov.yamusic.api.Track
+import io.github.yaskorinov.yamusic.api.YearResultsBanner
 import io.github.yaskorinov.yamusic.data.Library
 import io.github.yaskorinov.yamusic.data.ListeningStats
 
@@ -56,6 +57,7 @@ private data class TopArtist(
     val playCount: Int,
     val totalSeconds: Double,
     val isFromStats: Boolean,
+    val isServerTop: Boolean = false,
 )
 
 private val ARTIST_SHAPES = listOf(
@@ -71,7 +73,7 @@ private val ARTIST_SHAPES = listOf(
     Shapes.Cookie4,
 )
 
-private fun formatListeningTimeSeconds(totalSec: Double): String {
+internal fun formatListeningTimeSeconds(totalSec: Double): String {
     val totalSeconds = totalSec.toLong()
     val totalMinutes = totalSeconds / 60
     val hours = totalMinutes / 60
@@ -100,23 +102,40 @@ fun CollectionScreen(
     onOpenDownloaded: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onOpenArtist: (String) -> Unit = {},
+    onOpenYearResults: () -> Unit = {},
 ) {
     val playlists by library.playlists.collectAsStateWithLifecycle()
     val liked by library.liked.collectAsStateWithLifecycle()
     val likedArtists by library.likedArtists.collectAsStateWithLifecycle()
+    val serverTop by library.serverTopArtists.collectAsStateWithLifecycle()
+    val yearResults by library.yearResults.collectAsStateWithLifecycle()
     val notice by library.notice.collectAsStateWithLifecycle()
     val recordedStats by (stats?.stats ?: kotlinx.coroutines.flow.MutableStateFlow(emptyMap())).collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
 
-    val topArtists = remember(liked, likedArtists, recordedStats) {
-        // Честный учёт как в оригинале: показываем артистов ТОЛЬКО если их реально слушали в приложении!
-        // Если пользователь ещё ничего не слушал — блок вообще не отображается.
-        val playedArtists = recordedStats.values
-            .filter { it.playedSeconds >= 10.0 }
-            .sortedByDescending { it.playedSeconds }
-            .take(5) // В оригинальном Яндекс Музыке в блоке «Ваш топ месяца» ровно 5 артистов
+    val topArtists = remember(serverTop, liked, likedArtists, recordedStats) {
+        if (serverTop.isNotEmpty()) {
+            serverTop.take(10).map { item ->
+                val likedArt = likedArtists.firstOrNull { it.id == item.id || it.name.equals(item.name, ignoreCase = true) }
+                val fallbackCover = likedArt?.coverUri?.ifEmpty { null } ?: liked.firstOrNull { t ->
+                    t.artistRefs.any { it.id == item.id } || t.artists.equals(item.name, ignoreCase = true)
+                }?.coverUri.orEmpty()
+                TopArtist(
+                    id = item.id,
+                    name = item.name,
+                    coverUri = item.coverUri.ifEmpty { fallbackCover },
+                    playCount = 0,
+                    totalSeconds = item.listenTimeSeconds,
+                    isFromStats = false,
+                    isServerTop = true,
+                )
+            }
+        } else {
+            val playedArtists = recordedStats.values
+                .filter { it.playedSeconds >= 10.0 }
+                .sortedByDescending { it.playedSeconds }
+                .take(5)
 
-        if (playedArtists.isNotEmpty()) {
             playedArtists.map { stat ->
                 val serverArtist = likedArtists.firstOrNull { it.id == stat.id || it.name.equals(stat.name, ignoreCase = true) }
                 val fallbackCover = serverArtist?.coverUri?.ifEmpty { null } ?: liked.firstOrNull { t ->
@@ -131,8 +150,6 @@ fun CollectionScreen(
                     isFromStats = true,
                 )
             }
-        } else {
-            emptyList()
         }
     }
 
@@ -147,6 +164,15 @@ fun CollectionScreen(
     ) {
         item(key = "header") {
             PageTitle("Коллекция", Modifier.padding(start = 8.dp))
+        }
+        yearResults?.let { banner ->
+            item(key = "year_results") {
+                YearResultsCard(
+                    banner = banner,
+                    onClick = onOpenYearResults,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp).animateItem(),
+                )
+            }
         }
         if (notice.isNotEmpty()) {
             item(key = "notice") {
@@ -168,6 +194,7 @@ fun CollectionScreen(
                     expanded = topArtistsExpanded,
                     onToggle = { topArtistsExpanded = !topArtistsExpanded },
                     onOpenArtist = onOpenArtist,
+                    onOpenYearResults = onOpenYearResults,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp).animateItem(),
                 )
             }
@@ -208,6 +235,7 @@ private fun TopArtistsCard(
     expanded: Boolean,
     onToggle: () -> Unit,
     onOpenArtist: (String) -> Unit,
+    onOpenYearResults: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -235,7 +263,7 @@ private fun TopArtistsCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MorphShape(Shapes.Sunny, colors.tertiaryContainer, Modifier.size(48.dp)) {
-                    Symbol("stars", size = 24.dp, filled = true, tint = colors.onTertiaryContainer)
+                    Symbol("artist", size = 24.dp, filled = true, tint = colors.onTertiaryContainer)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -247,7 +275,8 @@ private fun TopArtistsCard(
                     Text(
                         if (artists.isNotEmpty()) {
                             val first = artists.first()
-                            "${first.name} · ${formatListeningTimeSeconds(first.totalSeconds)}"
+                            val time = if (first.totalSeconds > 0) " · ${formatListeningTimeSeconds(first.totalSeconds)}" else ""
+                            "${first.name}$time"
                         } else "Любимые исполнители",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -320,10 +349,10 @@ private fun TopArtistsCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    if (artist.isFromStats) {
-                                        "${artist.playCount} прослушиваний"
-                                    } else {
-                                        "Любимый исполнитель"
+                                    when {
+                                        artist.isServerTop -> "Серверный топ Яндекса"
+                                        artist.isFromStats -> "${artist.playCount} прослушиваний"
+                                        else -> "Любимый исполнитель"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
@@ -345,8 +374,57 @@ private fun TopArtistsCard(
                             }
                         }
                     }
+                    androidx.compose.material3.TextButton(
+                        onClick = onOpenYearResults,
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text("Вся статистика и история")
+                        Spacer(Modifier.width(4.dp))
+                        Symbol("chevron_right", size = 18.dp)
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun YearResultsCard(
+    banner: YearResultsBanner,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Card(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MorphShape(Shapes.Cookie12, colors.primary, Modifier.size(48.dp)) {
+                Symbol("sunny", size = 24.dp, filled = true, tint = colors.onPrimary)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    banner.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "Итоги года уже доступны — открыть",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onPrimaryContainer.copy(alpha = 0.8f),
+                )
+            }
+            Symbol("chevron_right", size = 22.dp, tint = colors.onPrimaryContainer)
         }
     }
 }

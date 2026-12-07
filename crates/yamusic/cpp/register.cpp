@@ -7,6 +7,7 @@
 #include <QtQml/qqml.h>
 
 #include "yamusic/src/bridges/auth.cxxqt.h"
+#include "yamusic/src/bridges/canvas.cxxqt.h"
 #include "yamusic/src/bridges/catalog.cxxqt.h"
 #include "yamusic/src/bridges/connect.cxxqt.h"
 #include "yamusic/src/bridges/data.cxxqt.h"
@@ -48,6 +49,7 @@ register_qml_types()
   singleton<Wave>("Wave");
   singleton<Catalog>("Catalog");
   singleton<Lyrics>("Lyrics");
+  singleton<Canvas>("Canvas");
   singleton<Connect>("Connect");
 
   qmlRegisterType<TrackFilter>(URI, 1, 0, "TrackFilter");

@@ -83,6 +83,7 @@ import io.github.yaskorinov.yamusic.ui.TrackMenuActions
 import io.github.yaskorinov.yamusic.ui.TrackMenuSheet
 import io.github.yaskorinov.yamusic.ui.WaveScreen
 import io.github.yaskorinov.yamusic.ui.YaTheme
+import io.github.yaskorinov.yamusic.ui.YearResultsScreen
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as App
@@ -172,6 +173,8 @@ private const val PAGE_DOWNLOADED = "downloaded"
 private const val PAGE_PLAYLIST = "playlist:"
 private const val PAGE_ALBUM = "album:"
 private const val PAGE_ARTIST = "artist:"
+private const val PAGE_ARTIST_TRACKS = "artist-tracks:"
+private const val PAGE_YEAR_RESULTS = "year-results"
 
 /** Что показано: раздел, верхняя страница его стека и глубина стека — по ним выбирается переход. */
 private data class Shown(val tab: Tab, val page: String, val depth: Int)
@@ -432,6 +435,38 @@ private fun Page(
                 focusTrackId = page.substringAfter('#', ""),
             )
         }
+        page == PAGE_YEAR_RESULTS -> YearResultsScreen(
+            library = app.library,
+            stats = app.stats,
+            player = app.player,
+            playerState = playerState,
+            contentPadding = padding,
+            onBack = pop,
+            onOpenArtist = { push(PAGE_ARTIST + it) },
+        )
+        page.startsWith(PAGE_ARTIST_TRACKS) -> {
+            val id = page.removePrefix(PAGE_ARTIST_TRACKS)
+            val data = remember(id) { app.catalog.artistAllTracks(id) }
+            val artist by data.info.collectAsStateWithLifecycle()
+            TrackListScreen(
+                title = "Все песни",
+                list = data.allTracks,
+                overline = artist?.name.orEmpty().uppercase().ifEmpty { "ИСПОЛНИТЕЛЬ" },
+                heroImage = artist?.cover(400).orEmpty(),
+                heroIcon = "person",
+                heroShape = Shapes.Circle,
+                numbered = true,
+                emptyIcon = "music_note",
+                emptyTitle = "Треки не найдены",
+                context = PlayContext.Artist,
+                player = app.player,
+                playerState = playerState,
+                contentPadding = padding,
+                onRetry = { app.catalog.artistAllTracks(id, reload = true) },
+                onBack = pop,
+                downloads = app.downloads,
+            )
+        }
         page.startsWith(PAGE_ARTIST) -> {
             val id = page.removePrefix(PAGE_ARTIST)
             ArtistScreen(
@@ -442,6 +477,7 @@ private fun Page(
                 onRetry = { app.catalog.artist(id, reload = true) },
                 onBack = pop,
                 onOpenAlbum = { push(PAGE_ALBUM + it.id) },
+                onOpenAllTracks = { push(PAGE_ARTIST_TRACKS + id) },
             )
         }
         tab == Tab.Wave -> WaveScreen(app.wave, app.player, playerState, padding)
@@ -463,6 +499,7 @@ private fun Page(
             onOpenDownloaded = { push(PAGE_DOWNLOADED) },
             onOpenPlaylist = { push(PAGE_PLAYLIST + it.id) },
             onOpenArtist = { push(PAGE_ARTIST + it) },
+            onOpenYearResults = { push(PAGE_YEAR_RESULTS) },
         )
     }
 }

@@ -59,6 +59,8 @@ pub enum SettingKey {
     // Тексты песен
     LyricsProvidersOrder,
     EnabledLyricsProviders,
+    // Canvas (Spotify sp_dc)
+    SpotifySpDc,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,7 +80,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 29] = [
+    pub const ALL: [SettingKey; 30] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -108,6 +110,7 @@ impl SettingKey {
         SettingKey::WheelStep,
         SettingKey::LyricsProvidersOrder,
         SettingKey::EnabledLyricsProviders,
+        SettingKey::SpotifySpDc,
     ];
 
     /// Имя ключа в хранилище и в QML ("themeMode", …).
@@ -143,6 +146,7 @@ impl SettingKey {
             WheelStep => "wheelStep",
             LyricsProvidersOrder => "lyricsProvidersOrder",
             EnabledLyricsProviders => "enabledLyricsProviders",
+            SpotifySpDc => "spotifySpDc",
         }
     }
 
@@ -192,6 +196,7 @@ impl SettingKey {
             WheelStep => Int(150),
             LyricsProvidersOrder => Str("BetterLyrics,lrc.red,BiniLyrics,LyricsPlus,BetterLyrics Portato,Unison,LRCLIB,Musixmatch,Kugou,NetEase,QQ Music,Deezer,Яндекс".into()),
             EnabledLyricsProviders => Str("BetterLyrics,lrc.red,BiniLyrics,LyricsPlus,BetterLyrics Portato,Unison,LRCLIB,Musixmatch,Kugou,NetEase,QQ Music,Deezer,Яндекс".into()),
+            SpotifySpDc => Str(String::new()),
         }
     }
 }
@@ -756,7 +761,7 @@ mod tests {
 
     #[test]
     fn schema() {
-        assert_eq!(SettingKey::ALL.len(), 29);
+        assert_eq!(SettingKey::ALL.len(), 30);
         for key in SettingKey::ALL {
             assert_eq!(SettingKey::from_name(key.name()), Some(key));
             assert_eq!(key.default_value().value_type(), key.value_type());

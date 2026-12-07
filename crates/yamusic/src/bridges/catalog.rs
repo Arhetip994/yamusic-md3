@@ -71,6 +71,9 @@ pub mod qobject {
         #[cxx_name = "openArtist"]
         fn open_artist(self: Pin<&mut Catalog>, artist_id: &QString);
         #[qinvokable]
+        #[cxx_name = "openArtistTracks"]
+        fn open_artist_tracks(self: Pin<&mut Catalog>, artist_id: &QString);
+        #[qinvokable]
         #[cxx_name = "openAlbum"]
         fn open_album(self: Pin<&mut Catalog>, album_id: &QString);
         /// Страница альбома прокручивает к треку и подсвечивает его.
@@ -94,6 +97,9 @@ pub mod qobject {
         fn album(self: Pin<&mut Catalog>, album_id: &QString) -> *mut QObject;
         #[qinvokable]
         fn artist(self: Pin<&mut Catalog>, artist_id: &QString) -> *mut QObject;
+        #[qinvokable]
+        #[cxx_name = "loadArtistAllTracks"]
+        fn load_artist_all_tracks(self: Pin<&mut Catalog>, artist_id: &QString);
 
         #[qinvokable]
         fn search(self: Pin<&mut Catalog>, query: &QString, kind: &QString);
@@ -215,6 +221,12 @@ impl qobject::Catalog {
     fn open_artist(self: Pin<&mut Self>, artist_id: &QString) {
         if !artist_id.is_empty() {
             self.open_requested(QString::from("artist"), props(&[("artistId", Value::from(artist_id.to_string()))]));
+        }
+    }
+
+    fn open_artist_tracks(self: Pin<&mut Self>, artist_id: &QString) {
+        if !artist_id.is_empty() {
+            self.open_requested(QString::from("artistTracks"), props(&[("artistId", Value::from(artist_id.to_string()))]));
         }
     }
 
@@ -350,6 +362,39 @@ impl qobject::Catalog {
         match result {
             Ok(page) => data.set_page(page),
             Err(error) => data.set_error(&format!("Не удалось загрузить: {error}")),
+        }
+    }
+
+    fn load_artist_all_tracks(mut self: Pin<&mut Self>, artist_id: &QString) {
+        let id = artist_id.to_string();
+        if id.is_empty() {
+            return;
+        }
+        let thread = self.qt_thread();
+        let mut this = self.as_mut().rust_mut();
+        let entry = this.artists.entry(id.clone()).or_insert_with(|| Entry { load: 0, data: ArtistData::create() });
+        let Some(data) = entry.data.as_mut() else { return };
+        if data.has_all_tracks() || data.is_all_tracks_loading() {
+            return;
+        }
+        if !signed_in() {
+            data.set_all_tracks_error(NOT_SIGNED_IN);
+            return;
+        }
+        data.begin_loading_all_tracks();
+        let catalog = ctx().services.catalog.clone();
+        ctx().rt.spawn(async move {
+            let result = catalog.artist_all_tracks(&id).await;
+            let _ = thread.queue(move |catalog| catalog.artist_all_tracks_loaded(id, result.map_err(|e| e.to_string())));
+        });
+    }
+
+    fn artist_all_tracks_loaded(mut self: Pin<&mut Self>, id: String, result: Result<Vec<ym_api::items::TrackItem>, String>) {
+        let Some(entry) = self.as_mut().rust_mut().get_mut().artists.get_mut(&id) else { return };
+        let Some(data) = entry.data.as_mut() else { return };
+        match result {
+            Ok(tracks) => data.set_all_tracks(tracks),
+            Err(error) => data.set_all_tracks_error(&format!("Не удалось загрузить: {error}")),
         }
     }
 

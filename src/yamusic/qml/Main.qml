@@ -290,7 +290,9 @@ Window {
                             account: Qt.resolvedUrl("app/pages/AccountPage.qml"),
                             playlist: Qt.resolvedUrl("app/pages/PlaylistPage.qml"),
                             album: Qt.resolvedUrl("app/pages/AlbumPage.qml"),
-                            artist: Qt.resolvedUrl("app/pages/ArtistPage.qml")
+                            artist: Qt.resolvedUrl("app/pages/ArtistPage.qml"),
+                            artistTracks: Qt.resolvedUrl("app/pages/ArtistTracksPage.qml"),
+                            yearResults: Qt.resolvedUrl("app/pages/YearResultsPage.qml")
                         })
                         anchors.fill: parent
                         Component.onCompleted: reset(win.startPage)

@@ -59,6 +59,7 @@ fun ArtistScreen(
     onRetry: () -> Unit,
     onBack: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
+    onOpenAllTracks: () -> Unit = {},
 ) {
     val artist by data.info.collectAsStateWithLifecycle()
     val albums by data.albums.collectAsStateWithLifecycle()
@@ -147,6 +148,19 @@ fun ArtistScreen(
                     itemsIndexed(if (allPopular) tracks else tracks.take(POPULAR), key = { _, track -> track.id }) { index, track ->
                         Box(Modifier.animateItem().padding(horizontal = 8.dp)) {
                             TrackRow(track, current = track.id == playerState.track?.id, onClick = { player.play(tracks, index, PlayContext.Artist) }, number = index + 1)
+                        }
+                    }
+                    item(key = "all_tracks_button") {
+                        FilledTonalButton(
+                            onClick = onOpenAllTracks,
+                            modifier = Modifier
+                                .animateItem()
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Symbol("queue_music", size = 18.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Все песни")
                         }
                     }
                 }

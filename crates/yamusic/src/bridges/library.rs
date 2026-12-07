@@ -12,13 +12,15 @@ use ym_services::{LibraryEvent, PlaylistKey};
 use super::{Delivery, forward_events, model_ptr, track_from_map, with_model};
 use crate::context::ctx;
 use crate::models::{DictListModel, ModelKind, apply_list_change, to_rows};
-use crate::qt::QVariantMap;
+use crate::qt::{QVariantList, QVariantMap, json_to_qvariantlist, json_to_qvariantmap};
 
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qlist.h");
+        type QList_QVariant = cxx_qt_lib::QList<cxx_qt_lib::QVariant>;
         include!("cxx-qt-lib/qmap.h");
         type QMap_QString_QVariant = cxx_qt_lib::QMap<cxx_qt_lib::QMapPair_QString_QVariant>;
     }
@@ -27,6 +29,10 @@ pub mod qobject {
         #[qobject]
         #[qproperty(*mut QObject, playlists, READ = playlists_ptr, CONSTANT)]
         #[qproperty(*mut QObject, liked, READ = liked_ptr, CONSTANT)]
+        #[qproperty(*mut QObject, history_tracks, cxx_name = "historyTracks", READ = history_tracks_ptr, CONSTANT)]
+        #[qproperty(QList_QVariant, server_top_artists, cxx_name = "serverTopArtists", READ, NOTIFY = server_stats_changed)]
+        #[qproperty(QMap_QString_QVariant, year_results, cxx_name = "yearResults", READ, NOTIFY = server_stats_changed)]
+        #[qproperty(i32, stats_revision, cxx_name = "statsRevision", READ, NOTIFY = server_stats_changed)]
         #[qproperty(QString, error_text, cxx_name = "errorText", READ, NOTIFY = error_changed)]
         #[qproperty(i32, likes_revision, cxx_name = "likesRevision", READ, NOTIFY = likes_changed)]
         #[qproperty(i32, pins_revision, cxx_name = "pinsRevision", READ, NOTIFY = pins_changed)]
@@ -34,6 +40,7 @@ pub mod qobject {
 
         fn playlists_ptr(self: &Library) -> *mut QObject;
         fn liked_ptr(self: &Library) -> *mut QObject;
+        fn history_tracks_ptr(self: &Library) -> *mut QObject;
 
         #[qsignal]
         #[cxx_name = "errorChanged"]
@@ -44,6 +51,9 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "pinsChanged"]
         fn pins_changed(self: Pin<&mut Library>);
+        #[qsignal]
+        #[cxx_name = "serverStatsChanged"]
+        fn server_stats_changed(self: Pin<&mut Library>);
         /// Короткое сообщение для пользователя (итог действия из меню трека).
         #[qsignal]
         fn notice(self: Pin<&mut Library>, text: QString);
@@ -90,7 +100,11 @@ pub mod qobject {
 pub struct LibraryRust {
     playlists: UniquePtr<DictListModel>,
     liked: UniquePtr<DictListModel>,
+    history_tracks: UniquePtr<DictListModel>,
     playlist_models: HashMap<PlaylistKey, UniquePtr<DictListModel>>,
+    server_top_artists: QVariantList,
+    year_results: QVariantMap,
+    stats_revision: i32,
     error_text: QString,
     likes_revision: i32,
     pins_revision: i32,
@@ -103,7 +117,11 @@ impl Default for LibraryRust {
         Self {
             playlists: DictListModel::create(ModelKind::Playlist),
             liked,
+            history_tracks: DictListModel::create(ModelKind::Track),
             playlist_models: HashMap::new(),
+            server_top_artists: QVariantList::default(),
+            year_results: QVariantMap::default(),
+            stats_revision: 0,
             error_text: QString::default(),
             likes_revision: 0,
             pins_revision: 0,
@@ -123,6 +141,10 @@ impl qobject::Library {
 
     fn liked_ptr(&self) -> *mut cxx_qt::QObject {
         model_ptr(&self.liked)
+    }
+
+    fn history_tracks_ptr(&self) -> *mut cxx_qt::QObject {
+        model_ptr(&self.history_tracks)
     }
 
     fn refresh(&self) {
@@ -220,6 +242,31 @@ impl qobject::Library {
         }
     }
 
+    fn sync_server_stats(mut self: Pin<&mut Self>) {
+        let library = &ctx().services.library;
+        let top = library.server_top_artists();
+        let top_list = match serde_json::to_value(&top) {
+            Ok(serde_json::Value::Array(items)) => json_to_qvariantlist(&items),
+            _ => QVariantList::default(),
+        };
+        let year_map = library
+            .year_results()
+            .and_then(|banner| match serde_json::to_value(&banner) {
+                Ok(serde_json::Value::Object(map)) => Some(json_to_qvariantmap(&map)),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let history = library.history_tracks();
+        {
+            let this = self.as_mut().rust_mut().get_mut();
+            with_model(&mut this.history_tracks, |m| m.reset_rows(to_rows(&history)));
+            this.server_top_artists = top_list;
+            this.year_results = year_map;
+            this.stats_revision += 1;
+        }
+        self.server_stats_changed();
+    }
+
     /// Всё содержимое заново (старт и пропуск событий).
     fn resync(mut self: Pin<&mut Self>) {
         let library = &ctx().services.library;
@@ -240,7 +287,8 @@ impl qobject::Library {
         }
         self.as_mut().sync_error();
         self.as_mut().sync_likes();
-        self.sync_pins();
+        self.as_mut().sync_pins();
+        self.sync_server_stats();
     }
 
     fn on_event(mut self: Pin<&mut Self>, delivery: Delivery<LibraryEvent>) {
@@ -263,6 +311,7 @@ impl qobject::Library {
             LibraryEvent::LikesChanged => self.sync_likes(),
             LibraryEvent::ErrorChanged => self.sync_error(),
             LibraryEvent::PinsChanged => self.sync_pins(),
+            LibraryEvent::ServerStatsChanged => self.sync_server_stats(),
             LibraryEvent::Notice(text) => self.notice(QString::from(text.as_str())),
             LibraryEvent::Feedback { .. } => {}
         }

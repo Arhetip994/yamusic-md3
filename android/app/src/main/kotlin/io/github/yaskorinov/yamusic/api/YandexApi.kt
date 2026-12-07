@@ -229,6 +229,155 @@ class YandexApi(private val http: OkHttpClient) {
         )
     }
 
+    /** Все треки исполнителя: сначала через /artists/{id}/track-ids + /tracks, резервно /artists/{id}/tracks. */
+    suspend fun artistTracks(id: String): List<Track> {
+        val ids = runCatching {
+            callFlex(ListSerializer(IdSerializer), request("/artists/$id/track-ids"))
+        }.getOrDefault(emptyList())
+        if (ids.isNotEmpty()) {
+            return ids.take(200).chunked(100).flatMap { tracks(it) }.distinctBy { it.id }
+        }
+        return callFlex(
+            ArtistTracksDto.serializer(),
+            request("/artists/$id/tracks", mapOf("page" to "0", "page-size" to "100")),
+        ).tracks.map { it.toTrack() }.distinctBy { it.id }
+    }
+
+    /** Серверный топ артистов за месяц (`personal/top/artists/month` из официального клиента). */
+    suspend fun personalTopArtists(): List<ServerTopArtist> {
+        val dto = callFlex(
+            PersonalTopArtistsDto.serializer(),
+            request("/personal/top/artists/month", client = SIGN_CLIENT),
+        )
+        return dto.artists.mapNotNull { item ->
+            val a = item.artist
+            if (a.name.isEmpty()) return@mapNotNull null
+            ServerTopArtist(
+                id = a.id,
+                name = a.name,
+                coverUri = a.cover.uri.ifEmpty { a.ogImage },
+                listenTimeSeconds = item.listenTimeSeconds,
+            )
+        }
+    }
+
+    /** Серверная история прослушиваний (`GET /music-history`). */
+    suspend fun recentHistoryTracks(limit: Int = 50): List<Track> {
+        val root = sendOptional(
+            request("/music-history", mapOf("fullModelsCount" to limit.toString()), client = SIGN_CLIENT),
+        ) ?: return emptyList()
+        val body = ((root as? JsonObject)?.get("result") as? JsonObject) ?: (root as? JsonObject) ?: return emptyList()
+        val tabs = body["historyTabs"] as? JsonArray ?: return emptyList()
+
+        val found = ArrayList<Track>()
+        val missingIds = LinkedHashSet<String>()
+
+        fun extractTracks(node: JsonElement) {
+            when (node) {
+                is JsonArray -> node.forEach(::extractTracks)
+                is JsonObject -> {
+                    val items = node["items"] as? JsonArray
+                    val tracksArr = node["tracks"] as? JsonArray
+                    if (items != null) {
+                        items.forEach(::extractTracks)
+                        return
+                    }
+                    if (tracksArr != null) {
+                        tracksArr.forEach(::extractTracks)
+                        return
+                    }
+                    val fullObj = ((node["data"] as? JsonObject)?.get("fullModel") as? JsonObject)
+                        ?: (node["fullModel"] as? JsonObject)
+                        ?: (node["track"] as? JsonObject)
+                        ?: node.takeIf { "title" in it && "id" in it }
+                    if (fullObj != null) {
+                        runCatching { json.decodeFromJsonElement(TrackDto.serializer(), fullObj).toTrack() }
+                            .getOrNull()
+                            ?.takeIf { it.id.isNotEmpty() && it.title.isNotEmpty() }
+                            ?.let {
+                                found += it
+                                return
+                            }
+                    }
+                    val tidObj = (node["data"] as? JsonObject)?.get("trackId") as? JsonObject
+                        ?: node["trackId"] as? JsonObject
+                    val rawId = (tidObj?.get("id") as? JsonPrimitive)?.content
+                        ?: (node["trackId"] as? JsonPrimitive)?.content
+                        ?: (node["id"] as? JsonPrimitive)?.content
+                    val albumId = (tidObj?.get("albumId") as? JsonPrimitive)?.content.orEmpty()
+                    if (!rawId.isNullOrBlank() && rawId.all { it.isDigit() }) {
+                        missingIds += if (albumId.isNotEmpty()) "$rawId:$albumId" else rawId
+                    }
+                }
+                else -> {}
+            }
+        }
+
+        extractTracks(tabs)
+        val fetchedMap = if (missingIds.isNotEmpty() && found.size < limit) {
+            missingIds.take(limit).chunked(100).flatMap { tracks(it) }.associateBy { it.id }
+        } else emptyMap()
+
+        val combined = if (found.isNotEmpty()) found + fetchedMap.values else fetchedMap.values.toList()
+        return combined.distinctBy { it.id }.take(limit)
+    }
+
+    /** Баннер «Итогов года» (`landing/special-header` или `dynamic-pages/main-page-communication`), если активен на сервере. */
+    suspend fun yearResultsBanner(): YearResultsBanner? {
+        val special = sendOptional(request("/landing/special-header", client = SIGN_CLIENT))
+        if (special != null) {
+            parseSpecialHeader(special)?.let { return it }
+        }
+        val comm = sendOptional(request("/dynamic-pages/main-page-communication", client = SIGN_CLIENT))
+        if (comm != null) {
+            findYearResultsInJson(comm)?.let { return it }
+        }
+        return null
+    }
+
+    private fun parseSpecialHeader(root: JsonElement): YearResultsBanner? {
+        val obj = ((root as? JsonObject)?.get("result") as? JsonObject) ?: (root as? JsonObject) ?: return null
+        val button = obj["button"] as? JsonObject
+        val title = (button?.get("title") as? JsonPrimitive)?.content
+            ?: (obj["title"] as? JsonPrimitive)?.content.orEmpty()
+        val action = button?.get("action") as? JsonObject
+        val rawUrl = (action?.get("weblink") as? JsonPrimitive)?.content
+            ?: (action?.get("deeplink") as? JsonPrimitive)?.content
+            ?: (obj["url"] as? JsonPrimitive)?.content.orEmpty()
+        if (title.isBlank() || rawUrl.isBlank()) return null
+        val color = ((obj["darkTheme"] as? JsonObject)?.get("buttonColor") as? JsonPrimitive)?.content.orEmpty()
+        return YearResultsBanner(title = title, url = normalizeWebUrl(rawUrl), buttonColor = color)
+    }
+
+    private fun findYearResultsInJson(el: JsonElement, fallbackTitle: String = ""): YearResultsBanner? = when (el) {
+        is JsonObject -> {
+            val title = (el["title"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: fallbackTitle
+            val link = ((el["action"] as? JsonObject)?.get("weblink") as? JsonPrimitive)?.content
+                ?: (el["weblink"] as? JsonPrimitive)?.content
+                ?: (el["url"] as? JsonPrimitive)?.content
+            if (!link.isNullOrBlank() && isYearResultsLink(link, title)) {
+                YearResultsBanner(title = title.ifBlank { "Итоги года" }, url = normalizeWebUrl(link))
+            } else {
+                el.values.firstNotNullOfOrNull { findYearResultsInJson(it, title) }
+            }
+        }
+        is JsonArray -> el.firstNotNullOfOrNull { findYearResultsInJson(it, fallbackTitle) }
+        else -> null
+    }
+
+    private fun isYearResultsLink(url: String, title: String): Boolean {
+        val u = url.lowercase()
+        val t = title.lowercase()
+        return ("year" in u || "itogi" in u || "rewind" in u || "202" in u || "year-results" in u) ||
+            ("итог" in t || "мой 202" in t || "за год" in t)
+    }
+
+    private fun normalizeWebUrl(raw: String): String = when {
+        raw.startsWith("http://") || raw.startsWith("https://") -> raw
+        raw.startsWith("/") -> "https://music.yandex.ru$raw"
+        else -> raw
+    }
+
     // --- «Моя волна» (rotor) --------------------------------------------------------
 
     /** Группы настроек волны; чего API не прислал, остаётся из запасного списка. */
@@ -367,6 +516,21 @@ class YandexApi(private val http: OkHttpClient) {
     private suspend fun <T> call(serializer: KSerializer<T>, request: Request): T = send(request) { body ->
         json.decodeFromString(Envelope.serializer(serializer), body).result
             ?: throw ApiException(200, "empty", "Пустой ответ Яндекс Музыки")
+    }
+
+    /** Некоторые новые эндпоинты Яндекса отдают JSON напрямую без обёртки { "result": ... }. */
+    private suspend fun <T> callFlex(serializer: KSerializer<T>, request: Request): T = send(request) { body ->
+        val root = json.parseToJsonElement(body)
+        val inner = (root as? JsonObject)?.get("result") ?: root
+        json.decodeFromJsonElement(serializer, inner)
+    }
+
+    private suspend fun sendOptional(request: Request): JsonElement? = try {
+        val (status, body) = gate.withPermit { execute(request) }
+        if (status == 204 || status == 404 || status !in 200..299 || body.isBlank()) null
+        else runCatching { json.parseToJsonElement(body) }.getOrNull()
+    } catch (_: IOException) {
+        null
     }
 
     private suspend fun <T> oauth(path: String, form: Map<String, String>, serializer: KSerializer<T>): T {

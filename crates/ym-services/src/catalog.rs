@@ -232,6 +232,12 @@ impl CatalogService {
         Ok(ArtistPage::from_brief(&brief, direct))
     }
 
+    /// Все треки исполнителя для экрана «Все песни».
+    pub async fn artist_all_tracks(&self, artist_id: &str) -> Result<Vec<TrackItem>, ServiceError> {
+        let tracks = self.client()?.artist_all_tracks(artist_id).await?;
+        Ok(tracks.iter().map(TrackItem::from_track).collect())
+    }
+
     /// /search (nocorrect=false); треки null отбрасываются.
     pub async fn search(&self, query: &str, kind: SearchKind) -> Result<SearchResults, ServiceError> {
         let search = self.client()?.search(query, kind.api_type(), false, 0).await?;

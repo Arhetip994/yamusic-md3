@@ -4,8 +4,10 @@ import android.util.Log
 import io.github.yaskorinov.yamusic.api.ApiException
 import io.github.yaskorinov.yamusic.api.Artist
 import io.github.yaskorinov.yamusic.api.Playlist
+import io.github.yaskorinov.yamusic.api.ServerTopArtist
 import io.github.yaskorinov.yamusic.api.Track
 import io.github.yaskorinov.yamusic.api.YandexApi
+import io.github.yaskorinov.yamusic.api.YearResultsBanner
 import io.github.yaskorinov.yamusic.api.toPlaylist
 import java.io.File
 import java.io.IOException
@@ -36,6 +38,9 @@ private class LibrarySnapshot(
     val playlists: List<Playlist> = emptyList(),
     val playlistTracks: Map<String, List<Track>> = emptyMap(),
     val likedArtists: List<Artist> = emptyList(),
+    val serverTopArtists: List<ServerTopArtist> = emptyList(),
+    val yearResults: YearResultsBanner? = null,
+    val historyTracks: List<Track> = emptyList(),
 )
 
 /**
@@ -72,6 +77,15 @@ class Library(
 
     private val _likedArtists = MutableStateFlow<List<Artist>>(emptyList())
     val likedArtists = _likedArtists.asStateFlow()
+
+    private val _serverTopArtists = MutableStateFlow<List<ServerTopArtist>>(emptyList())
+    val serverTopArtists = _serverTopArtists.asStateFlow()
+
+    private val _yearResults = MutableStateFlow<YearResultsBanner?>(null)
+    val yearResults = _yearResults.asStateFlow()
+
+    private val _historyTracks = MutableStateFlow<List<Track>>(emptyList())
+    val historyTracks = _historyTracks.asStateFlow()
 
     /** Короткие сообщения о сделанном («Добавлено в …», «Волна закреплена») — их показывает главный экран. */
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -127,6 +141,37 @@ class Library(
         }
         scope.launch {
             try {
+                val top = api.personalTopArtists()
+                if (top.isNotEmpty()) {
+                    _serverTopArtists.value = top
+                    save(uid)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "серверный топ не загрузился: ${e.message}")
+            }
+        }
+        scope.launch {
+            try {
+                val banner = api.yearResultsBanner()
+                _yearResults.value = banner
+                save(uid)
+            } catch (e: Exception) {
+                Log.w(TAG, "итоги года не загрузились: ${e.message}")
+            }
+        }
+        scope.launch {
+            try {
+                val history = api.recentHistoryTracks()
+                if (history.isNotEmpty()) {
+                    _historyTracks.value = history
+                    save(uid)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "история прослушиваний не загрузилась: ${e.message}")
+            }
+        }
+        scope.launch {
+            try {
                 _pins.value = api.wavePins()
             } catch (e: IOException) {
                 Log.w(TAG, "закреплённое не загрузилось: ${e.message}")
@@ -175,6 +220,9 @@ class Library(
         _likedIds.value = snapshot.liked.mapTo(HashSet()) { it.id }
         _playlists.value = snapshot.playlists
         _likedArtists.value = snapshot.likedArtists
+        _serverTopArtists.value = snapshot.serverTopArtists
+        _yearResults.value = snapshot.yearResults
+        _historyTracks.value = snapshot.historyTracks
         for ((id, tracks) in snapshot.playlistTracks) playlistTracks.getOrPut(id) { TrackList() }.tracks.value = tracks
     }
 
@@ -184,6 +232,9 @@ class Library(
             playlists = _playlists.value,
             playlistTracks = playlistTracks.mapValues { it.value.tracks.value }.filterValues { it.isNotEmpty() },
             likedArtists = _likedArtists.value,
+            serverTopArtists = _serverTopArtists.value,
+            yearResults = _yearResults.value,
+            historyTracks = _historyTracks.value,
         )
         scope.launch(disk) {
             val file = File(dir, "library-$uid.json")
@@ -348,6 +399,10 @@ class Library(
         loadedPlaylists.clear()
         _liked.value = emptyList()
         _likedIds.value = emptySet()
+        _likedArtists.value = emptyList()
+        _serverTopArtists.value = emptyList()
+        _yearResults.value = null
+        _historyTracks.value = emptyList()
         _pins.value = emptySet()
         _loading.value = false
         _error.value = ""
