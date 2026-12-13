@@ -357,6 +357,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Благодарности
 
+- Спасибо создателям [F_ckCensor](https://github.com/S4YN3X/F_ckCensor) и всем, кто пополняет [базу замен](https://github.com/fcensor-data/FkCensorData). Благодаря вам в YaMusic снова можно слушать многие недоступные треки.
 - [Google Sans](https://fonts.google.com/specimen/Google+Sans) — SIL Open Font License 1.1
 - [Material Symbols Rounded](https://github.com/google/material-design-icons) — Apache License 2.0
 - [cxx-qt](https://github.com/KDAB/cxx-qt), [mpv](https://mpv.io), [LRCLIB](https://lrclib.net),
