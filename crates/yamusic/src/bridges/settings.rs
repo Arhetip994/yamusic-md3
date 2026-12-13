@@ -1,4 +1,4 @@
-// Settings (settings.py): 24 персистентных свойства с сигналами <имя>Changed. Значения кэшируются в мосте,
+// Settings (settings.py): персистентные свойства с сигналами <имя>Changed. Значения кэшируются в мосте,
 // запись — сразу в SettingsStore; изменения из других мест (Player.volume, Wave.select) приходят подпиской.
 use std::pin::Pin;
 
@@ -42,6 +42,7 @@ pub mod qobject {
         #[qproperty(QString, quality, READ, WRITE = set_quality, NOTIFY = quality_changed)]
         #[qproperty(f64, volume, READ, WRITE = set_volume, NOTIFY = volume_changed)]
         #[qproperty(i32, crossfade, READ, WRITE = set_crossfade, NOTIFY = crossfade_changed)]
+        #[qproperty(bool, censor_enabled, cxx_name = "censorEnabled", READ, WRITE = set_censor_enabled, NOTIFY = censor_enabled_changed)]
         #[qproperty(QString, wave_seeds, cxx_name = "waveSeeds", READ, WRITE = set_wave_seeds, NOTIFY = wave_seeds_changed)]
         #[qproperty(bool, close_to_tray, cxx_name = "closeToTray", READ, WRITE = set_close_to_tray, NOTIFY = close_to_tray_changed)]
         #[qproperty(i32, wheel_step, cxx_name = "wheelStep", READ, WRITE = set_wheel_step, NOTIFY = wheel_step_changed)]
@@ -76,6 +77,7 @@ pub mod qobject {
         fn set_quality(self: Pin<&mut Settings>, value: QString);
         fn set_volume(self: Pin<&mut Settings>, value: f64);
         fn set_crossfade(self: Pin<&mut Settings>, value: i32);
+        fn set_censor_enabled(self: Pin<&mut Settings>, value: bool);
         fn set_wave_seeds(self: Pin<&mut Settings>, value: QString);
         fn set_close_to_tray(self: Pin<&mut Settings>, value: bool);
         fn set_wheel_step(self: Pin<&mut Settings>, value: i32);
@@ -155,6 +157,9 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "crossfadeChanged"]
         fn crossfade_changed(self: Pin<&mut Settings>);
+        #[qsignal]
+        #[cxx_name = "censorEnabledChanged"]
+        fn censor_enabled_changed(self: Pin<&mut Settings>);
         #[qsignal]
         #[cxx_name = "waveSeedsChanged"]
         fn wave_seeds_changed(self: Pin<&mut Settings>);
@@ -294,6 +299,7 @@ settings! {
     quality: QString = Quality, set_quality, quality_changed;
     volume: f64 = Volume, set_volume, volume_changed;
     crossfade: i32 = Crossfade, set_crossfade, crossfade_changed;
+    censor_enabled: bool = CensorEnabled, set_censor_enabled, censor_enabled_changed;
     wave_seeds: QString = WaveSeeds, set_wave_seeds, wave_seeds_changed;
     close_to_tray: bool = CloseToTray, set_close_to_tray, close_to_tray_changed;
     wheel_step: i32 = WheelStep, set_wheel_step, wheel_step_changed;

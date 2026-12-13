@@ -264,6 +264,8 @@ pub struct Album {
     pub genre: Option<String>,
     #[serde(deserialize_with = "lenient_vec")]
     pub labels: Option<Vec<Label>>,
+    #[serde(deserialize_with = "lenient_vec", skip_serializing_if = "Option::is_none")]
+    pub duplicates: Option<Vec<AlbumEdition>>,
     /// только у /albums/{id}/with-tracks: диски → треки
     #[serde(deserialize_with = "lenient_volumes")]
     pub volumes: Option<Vec<Vec<Track>>>,
@@ -274,6 +276,11 @@ pub struct Album {
     /// только у альбомов внутри трека
     #[serde(deserialize_with = "lenient_obj")]
     pub track_position: Option<TrackPosition>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AlbumEdition {
+    pub id: IdString,
 }
 
 impl Album {

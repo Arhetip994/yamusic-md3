@@ -52,6 +52,7 @@ pub enum SettingKey {
     Quality,
     Volume,
     Crossfade,
+    CensorEnabled,
     WaveSeeds,
     // Поведение
     CloseToTray,
@@ -80,7 +81,7 @@ pub enum SettingType {
 }
 
 impl SettingKey {
-    pub const ALL: [SettingKey; 30] = [
+    pub const ALL: [SettingKey; 31] = [
         SettingKey::ThemeMode,
         SettingKey::SchemeVariant,
         SettingKey::AccentFromCover,
@@ -105,6 +106,7 @@ impl SettingKey {
         SettingKey::Quality,
         SettingKey::Volume,
         SettingKey::Crossfade,
+        SettingKey::CensorEnabled,
         SettingKey::WaveSeeds,
         SettingKey::CloseToTray,
         SettingKey::WheelStep,
@@ -141,6 +143,7 @@ impl SettingKey {
             Quality => "quality",
             Volume => "volume",
             Crossfade => "crossfade",
+            CensorEnabled => "censorEnabled",
             WaveSeeds => "waveSeeds",
             CloseToTray => "closeToTray",
             WheelStep => "wheelStep",
@@ -191,6 +194,7 @@ impl SettingKey {
             Quality => Str("lossless".into()),
             Volume => Float(0.7),
             Crossfade => Int(4),
+            CensorEnabled => Bool(true),
             WaveSeeds => Str(String::new()),
             CloseToTray => Bool(true),
             WheelStep => Int(150),
@@ -761,13 +765,17 @@ mod tests {
 
     #[test]
     fn schema() {
-        assert_eq!(SettingKey::ALL.len(), 30);
+        assert_eq!(SettingKey::ALL.len(), 31);
         for key in SettingKey::ALL {
             assert_eq!(SettingKey::from_name(key.name()), Some(key));
             assert_eq!(key.default_value().value_type(), key.value_type());
         }
         assert_eq!(SettingKey::from_name("nope"), None);
         assert_eq!(SettingKey::Volume.default_value(), SettingValue::Float(0.7));
+        assert_eq!(
+            SettingKey::CensorEnabled.default_value(),
+            SettingValue::Bool(true)
+        );
         assert_eq!(SettingKey::WheelStep.value_type(), SettingType::Int);
     }
 

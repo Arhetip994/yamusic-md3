@@ -48,9 +48,13 @@ Item {
         RowLayout {
             Layout.preferredWidth: root.size
             spacing: 4
+            clip: true
             Label {
-                Layout.fillWidth: implicitWidth > width
-                Layout.maximumWidth: implicitWidth
+                // The title must shrink to the space left by the explicit badge.
+                // Keeping implicitWidth as maximum width lets long titles paint
+                // outside the tile instead of being elided by Text.
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 Layout.alignment: root.round ? Qt.AlignHCenter : Qt.AlignLeft
                 text: root.title
                 type: "titleSmall"
@@ -64,7 +68,6 @@ Item {
                 color: Theme.surfaceContainerHighest
                 Label { anchors.centerIn: parent; text: "E"; type: "labelSmall"; color: Theme.fgSurfaceVariant }
             }
-            Item { Layout.fillWidth: true; visible: !root.round }
         }
         Label {
             visible: root.subtitle !== ""

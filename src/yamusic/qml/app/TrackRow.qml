@@ -105,9 +105,10 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
+                clip: true
                 Label {
-                    Layout.fillWidth: implicitWidth > width
-                    Layout.maximumWidth: implicitWidth
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: root.title
                     type: "bodyLarge"
                     weight: 500
@@ -115,8 +116,8 @@ Item {
                 }
                 Label {
                     visible: root.version !== ""
-                    Layout.fillWidth: implicitWidth > width
-                    Layout.maximumWidth: implicitWidth
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: root.version
                     type: "bodyLarge"
                     color: Theme.fgSurfaceVariant
@@ -129,7 +130,6 @@ Item {
                     color: Theme.surfaceContainerHighest
                     Label { anchors.centerIn: parent; text: "E"; type: "labelSmall"; color: Theme.fgSurfaceVariant }
                 }
-                Item { Layout.fillWidth: true }
             }
             LinkLabel {
                 Layout.fillWidth: true

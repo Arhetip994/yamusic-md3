@@ -5,6 +5,7 @@
 pub mod auth;
 pub mod canvas;
 pub mod catalog;
+pub mod censor;
 pub mod glue;
 pub mod library;
 pub mod lyrics;
@@ -100,8 +101,13 @@ impl Services {
             crossfade_s: settings.get_int(SettingKey::Crossfade).clamp(0, i64::from(u32::MAX)) as u32,
             quality: Quality::from_setting(&settings.get_str(SettingKey::Quality)),
         };
-        let player = PlayerHandle::start(rt, config, resolver::ApiResolver::new(auth.clone()))
-            .context("не удалось запустить плеер")?;
+        let censor = censor::CensorDatabase::new(rt);
+        let player = PlayerHandle::start(
+            rt,
+            config,
+            resolver::ApiResolver::new(auth.clone(), settings.clone(), censor),
+        )
+        .context("не удалось запустить плеер")?;
         if options.persist_session {
             player.restore_session();
         }

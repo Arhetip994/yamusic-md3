@@ -290,6 +290,11 @@ Page {
             }
         }
         SettingRow {
+            title: "Восстановление недоступных треков"
+            description: "Использовать открытые версии F_ckCensor; если ссылка недоступна, приложение загрузит трек из Яндекс Музыки"
+            Switch { checked: Settings.censorEnabled; onToggled: c => Settings.censorEnabled = c }
+        }
+        SettingRow {
             title: "Плавный переход между треками"
             description: Settings.crossfade > 0
                 ? "Следующий трек начинается за " + Settings.crossfade + " с до конца текущего и плавно сменяет его"
