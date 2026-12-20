@@ -4,6 +4,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
@@ -15,8 +16,10 @@ import kotlinx.serialization.json.jsonPrimitive
 object IdSerializer : KSerializer<String> {
     override val descriptor = PrimitiveSerialDescriptor("Id", PrimitiveKind.STRING)
 
-    override fun deserialize(decoder: Decoder): String =
-        (decoder as JsonDecoder).decodeJsonElement().jsonPrimitive.content
+    override fun deserialize(decoder: Decoder): String {
+        val element = (decoder as JsonDecoder).decodeJsonElement()
+        return if (element is JsonNull) "" else element.jsonPrimitive.content
+    }
 
     override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(value)
 }
@@ -126,7 +129,13 @@ class PlaylistCoverDto(val uri: String = "", val itemsUri: List<String> = emptyL
 class OwnerDto(@Serializable(with = IdSerializer::class) val uid: String = "", val name: String = "", val login: String = "")
 
 @Serializable
-class PlaylistItemDto(@Serializable(with = IdSerializer::class) val id: String, val track: TrackDto? = null)
+class PlaylistItemDto(
+    @Serializable(with = IdSerializer::class) val id: String = "",
+    val track: TrackDto? = null,
+    @Serializable(with = IdSerializer::class) val albumId: String = "",
+) {
+    val fullId: String get() = if (':' in id || albumId.isBlank() || id.isBlank()) id.trim() else "${id.trim()}:${albumId.trim()}"
+}
 
 // --- волна -------------------------------------------------------------------
 

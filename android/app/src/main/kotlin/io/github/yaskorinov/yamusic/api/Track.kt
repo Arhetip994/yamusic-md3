@@ -109,6 +109,7 @@ data class Playlist(
     val kind: String,
     val title: String,
     val trackCount: Int,
+    val revision: Int = 0,
     val coverUri: String,
     val owner: String,
 ) {
@@ -131,6 +132,7 @@ fun PlaylistDto.toPlaylist(): Playlist = Playlist(
     kind = kind,
     title = title,
     trackCount = trackCount,
+    revision = revision,
     coverUri = cover.uri.ifEmpty { cover.itemsUri.firstOrNull().orEmpty() }.ifEmpty { ogImage },
     owner = owner.name.ifEmpty { owner.login },
 )

@@ -17,13 +17,15 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = file("../release.keystore")
-            storePassword = "yamusic123"
-            keyAlias = "yamusic"
-            keyPassword = "yamusic123"
-            enableV1Signing = true
-            enableV2Signing = true
+        if (file("../release.keystore").isFile) {
+            create("release") {
+                storeFile = file("../release.keystore")
+                storePassword = "yamusic123"
+                keyAlias = "yamusic"
+                keyPassword = "yamusic123"
+                enableV1Signing = true
+                enableV2Signing = true
+            }
         }
     }
 
@@ -32,7 +34,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("release")
+            // CI does not contain the local keystore. A release APK is still needed there;
+            // the workflow can replace its signature with the repository secret afterwards.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

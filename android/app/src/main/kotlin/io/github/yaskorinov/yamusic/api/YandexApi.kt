@@ -129,9 +129,30 @@ class YandexApi(private val http: OkHttpClient) {
     suspend fun playlistTracks(uid: String, kind: String): List<Track> {
         val items = call(PlaylistDto.serializer(), request("/users/$uid/playlists/$kind")).tracks
         // Обычно треки приходят целиком; каких нет — дозапрашиваем порциями, сохраняя порядок
-        val missing = items.filter { it.track == null }.map { it.id }
+        val missing = items.filter { it.track == null }.map { it.fullId }.filter { it.isNotBlank() }.distinct()
         val fetched = missing.chunked(CHUNK).flatMap { tracks(it) }.associateBy { it.id }
-        return items.mapNotNull { it.track?.toTrack() ?: fetched[it.id] }
+        return items.mapNotNull { item ->
+            // ID элемента бывает 'id:albumId', а /tracks возвращает трек с одним id
+            val id = item.fullId
+            item.track?.toTrack() ?: fetched[id] ?: fetched[id.substringBefore(':')] ?: unavailableTrack(id)
+        }
+    }
+
+    /**
+     * Яндекс иногда оставляет ID элемента плейлиста, но не отдаёт его описание из-за удаления
+     * трека. Сохраняем такой ID: F_ckCensor сможет найти замену по точному ID перед запросом
+     * обычного URL. Без этого mapNotNull незаметно выкидывал песню из плейлиста.
+     */
+    private fun unavailableTrack(rawId: String): Track? {
+        val id = rawId.substringBefore(':').trim()
+        if (id.isEmpty()) return null
+        return Track(
+            id = id,
+            albumId = rawId.substringAfter(':', "").trim(),
+            title = "Трек недоступен",
+            artists = "Яндекс не показывает метаданные",
+            available = false,
+        )
     }
 
     /** Ревизия плейлиста: без неё его состав не изменить. */
@@ -248,10 +269,14 @@ class YandexApi(private val http: OkHttpClient) {
     /** Все треки исполнителя: сначала через /artists/{id}/track-ids + /tracks, резервно /artists/{id}/tracks. */
     suspend fun artistTracks(id: String): List<Track> {
         val ids = runCatching {
-            callFlex(ListSerializer(IdSerializer), request("/artists/$id/track-ids"))
+            callFlex(ListSerializer(IdSerializer), request("/artists/$id/track-ids", mapOf("page" to "0", "page-size" to "200")))
         }.getOrDefault(emptyList())
         if (ids.isNotEmpty()) {
-            return ids.take(200).chunked(100).flatMap { tracks(it) }.distinctBy { it.id }
+            val selected = ids.filter { it.isNotBlank() }.take(200)
+            val fetched = selected.chunked(100).flatMap { tracks(it) }.associateBy { it.id }
+            return selected.mapNotNull { rawId ->
+                fetched[rawId] ?: fetched[rawId.substringBefore(':')] ?: unavailableTrack(rawId)
+            }.distinctBy { it.id }
         }
         return callFlex(
             ArtistTracksDto.serializer(),

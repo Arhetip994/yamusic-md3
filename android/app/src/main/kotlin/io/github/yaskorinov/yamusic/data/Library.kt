@@ -102,6 +102,7 @@ class Library(
 
     private val playlistTracks = HashMap<String, TrackList>()
     private val loadedPlaylists = HashSet<String>() // обновлены с сервера в этом запуске
+    private val playlistLoads = HashMap<String, Any>()
     private var job: Job? = null
     private var playlistsJob: Job? = null
 
@@ -125,7 +126,12 @@ class Library(
         playlistsJob?.cancel()
         playlistsJob = scope.launch {
             try {
-                _playlists.value = api.playlists(uid)
+                val fresh = api.playlists(uid)
+                _playlists.value = fresh
+                // Список плейлистов содержит revision/trackCount, но его обновление не меняло
+                // уже загруженные TrackList. Перечитываем открытые плейлисты после успешного ответа,
+                // чтобы удалённые Яндексом треки исчезали, а оставшиеся ID для F_ckCensor появлялись.
+                fresh.filter { it.id in loadedPlaylists }.forEach { tracksOf(it, reload = true) }
                 save(uid)
             } catch (e: IOException) {
                 offline(e, "плейлисты")
@@ -142,10 +148,8 @@ class Library(
         scope.launch {
             try {
                 val top = api.personalTopArtists()
-                if (top.isNotEmpty()) {
-                    _serverTopArtists.value = top
-                    save(uid)
-                }
+                _serverTopArtists.value = top
+                save(uid)
             } catch (e: Exception) {
                 Log.w(TAG, "серверный топ не загрузился: ${e.message}")
             }
@@ -250,18 +254,23 @@ class Library(
         if (known != null && loadedPlaylists.contains(playlist.id) && !reload) return known
         val list = known ?: TrackList().also { playlistTracks[playlist.id] = it }
         loadedPlaylists += playlist.id
+        val load = Any()
+        playlistLoads[playlist.id] = load
         list.loading.value = true
         list.error.value = ""
         scope.launch {
             try {
-                list.tracks.value = api.playlistTracks(playlist.uid, playlist.kind).distinctBy { it.id }
+                val tracks = api.playlistTracks(playlist.uid, playlist.kind).distinctBy { it.id }
+                if (playlistLoads[playlist.id] !== load) return@launch
+                list.tracks.value = tracks
                 session.account?.uid?.let(::save)
             } catch (e: IOException) {
+                if (playlistLoads[playlist.id] !== load) return@launch
                 loadedPlaylists -= playlist.id // в следующий раз попробуем снова
                 // без сети остаётся сохранённая копия, если она есть
                 if (list.tracks.value.isEmpty()) list.error.value = "Не удалось загрузить плейлист: ${e.message}"
             } finally {
-                list.loading.value = false
+                if (playlistLoads[playlist.id] === load) list.loading.value = false
             }
         }
         return list
@@ -397,6 +406,7 @@ class Library(
         _playlists.value = emptyList()
         playlistTracks.clear()
         loadedPlaylists.clear()
+        playlistLoads.clear()
         _liked.value = emptyList()
         _likedIds.value = emptySet()
         _likedArtists.value = emptyList()
