@@ -20,7 +20,7 @@ data class Album(
 }
 
 @Serializable
-data class Artist(val id: String, val name: String, val coverUri: String) {
+data class Artist(val id: String, val name: String, val coverUri: String, val monthlyListeners: Long? = null) {
     fun cover(side: Int = 300): String = coverUrl(coverUri, side)
 }
 

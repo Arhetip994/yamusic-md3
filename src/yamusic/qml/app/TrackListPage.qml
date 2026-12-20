@@ -24,6 +24,11 @@ Item {
     property string heroIcon: "queue_music"
     property var heroShape: "cookie9"
     property var heroArtistRefs: []            // исполнители-ссылки под названием (альбом)
+    property int playlistUid: 0
+    property int playlistKind: 0
+    readonly property bool isOwnPlaylist: playlistKind > 0 && Auth.state === "signedIn"
+                                          && !!Auth.account && Auth.account.uid !== undefined
+                                          && String(playlistUid) === String(Auth.account.uid)
     readonly property bool scrolled: list.contentY - list.originY > 48
 
     property bool searchOpen: false
@@ -305,6 +310,10 @@ Item {
             current: model.trackId === Player.trackId
             highlighted: page._flashId !== "" && model.trackId === page._flashId
             track: page.shownModel.get(index)
+            canRemoveFromPlaylist: page.isOwnPlaylist
+            playlistKind: page.isOwnPlaylist ? page.playlistKind : 0
+            playlistIndex: page.isOwnPlaylist && !filter.active ? index : -1
+            onRemoveClicked: Library.removeFromPlaylist(model.trackId, page.playlistKind, filter.active ? -1 : index)
             onActivated: {
                 page.trackActivated(index)
                 Player.playFrom(page.shownModel, index)

@@ -87,6 +87,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import io.github.yaskorinov.yamusic.playback.PlaybackSource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -302,7 +305,10 @@ private fun Pill(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 val error = state.error.takeIf { live }.orEmpty()
-                Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (current && live) SourceBadge(app, state, track, compact = true)
+                    Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 if (state.remoteDevice != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -563,7 +569,10 @@ fun NowPlaying(
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    SourceBadge(app, state, track, compact = true)
+                                    Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                                 ArtistLink(track, state.error, app, MaterialTheme.typography.bodyMedium, onOpenPage)
                             }
                         }
@@ -744,7 +753,10 @@ private fun CoverPane(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        ArtistLink(track, state.error, app, MaterialTheme.typography.bodyMedium, onOpenPage)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            SourceBadge(app, state, track, compact = true)
+                            ArtistLink(track, state.error, app, MaterialTheme.typography.bodyMedium, onOpenPage)
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                     CanvasTogglePill(enabled = true, onClick = onToggleCanvas)
@@ -785,6 +797,7 @@ private fun CoverPane(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         ArtistLink(track, state.error, app, MaterialTheme.typography.titleMedium, onOpenPage)
+                        SourceBadge(app, state, track)
                         if (track.album.isNotEmpty()) {
                             Text(
                                 track.album,
@@ -916,6 +929,26 @@ private class CoverLayer(shape: PolarShape) {
     val scale = Animatable(1f)
     val rotation = Animatable(0f)
     val alpha = Animatable(1f)
+}
+
+@Composable
+private fun SourceBadge(app: App, state: PlayerState, track: Track, compact: Boolean = false) {
+    if (state.remoteDevice != null || state.error.isNotEmpty() || state.track?.id != track.id) return
+    val sources by app.player.sources.collectAsStateWithLifecycle()
+    val source = sources[track.id] ?: return
+    val colors = MaterialTheme.colorScheme
+    val fc = source == PlaybackSource.CENSOR
+    Text(
+        if (compact) source.short else source.label,
+        modifier = Modifier
+            .clearAndSetSemantics { contentDescription = "Источник — ${source.label}" }
+            .background(if (fc) colors.tertiaryContainer else colors.secondaryContainer, CircleShape)
+            .padding(horizontal = if (compact) 5.dp else 9.dp, vertical = if (compact) 0.dp else 2.dp),
+        color = if (fc) colors.onTertiaryContainer else colors.onSecondaryContainer,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+    )
 }
 
 /** Исполнители; нажатие открывает страницу (нескольких — через меню). Вместо них — ошибка, если она есть. */

@@ -45,6 +45,17 @@ import io.github.yaskorinov.yamusic.playback.PlayContext
 import io.github.yaskorinov.yamusic.playback.PlayerConnection
 import io.github.yaskorinov.yamusic.playback.PlayerState
 
+internal fun monthlyListenersLabel(count: Long): String {
+    val noun = when {
+        count % 100 in 11L..14L -> "слушателей"
+        count % 10 == 1L -> "слушатель"
+        count % 10 in 2L..4L -> "слушателя"
+        else -> "слушателей"
+    }
+    val number = java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("ru-RU")).format(count)
+    return "$number $noun за месяц"
+}
+
 /**
  * Исполнитель (перенос ArtistPage.qml): шапка — фото в фигуре (пока играет его музыка, круг морфится
  * в «печеньку»), Слушать / Перемешать; популярные треки; альбомы и синглы плитками. За шапкой плывут фигуры.
@@ -108,6 +119,13 @@ fun ArtistScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     autoSize = TextAutoSize.StepBased(minFontSize = 22.sp, maxFontSize = 34.sp, stepSize = 2.sp),
                                 )
+                                artist?.monthlyListeners?.let { count ->
+                                    Text(
+                                        monthlyListenersLabel(count),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                         if (tracks.isNotEmpty()) {

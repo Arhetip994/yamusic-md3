@@ -1,5 +1,8 @@
 package io.github.yaskorinov.yamusic.ui
 
+import androidx.compose.ui.platform.LocalContext
+import io.github.yaskorinov.yamusic.App
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -381,6 +384,8 @@ fun TrackRow(
     val colors = MaterialTheme.colorScheme
     val library = LocalLibrary.current
     val menu = LocalTrackMenu.current
+    val playable = track.available || (LocalContext.current.applicationContext as? App)
+        ?.settings?.censorEnabled?.flow?.collectAsStateWithLifecycle()?.value == true
     val haptics = LocalHapticFeedback.current
     val liked = library?.likedIds?.collectAsStateWithLifecycle()?.value?.contains(track.id) == true
     val highlight by animateColorAsState(
@@ -396,14 +401,14 @@ fun TrackRow(
             .background(highlight)
             // долгое нажатие — меню трека; оно есть и у недоступных треков
             .combinedClickable(
-                onClick = { if (track.available) onClick() },
+                onClick = { if (playable) onClick() },
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     menu(track)
                 },
             )
             .padding(start = 12.dp, end = if (trailing == null) 12.dp else 4.dp)
-            .alpha(if (track.available) 1f else 0.38f),
+            .alpha(if (track.available) 1f else if (playable) 0.75f else 0.38f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (number != null) {

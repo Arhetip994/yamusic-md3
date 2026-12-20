@@ -75,7 +75,9 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -125,6 +127,7 @@ fun LyricsView(track: Track, store: LyricsStore, player: PlayerConnection, playi
 @Composable
 private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, player: PlayerConnection, playing: Boolean) {
     val lines = lyrics.lines
+    val plain = lyrics.kind == "plain"
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val colors = MaterialTheme.colorScheme
@@ -140,7 +143,8 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, playe
     // дёргалась. Поэтому между кадрами время идёт по часам, мелкое расхождение подтягивается плавно
     // и без шагов назад, а перемотка (расхождение больше 0,3 с) применяется скачком — как на десктопе.
     var position by remember { mutableFloatStateOf(player.positionMs / 1000f) }
-    LaunchedEffect(playing) {
+    LaunchedEffect(playing, plain) {
+        if (plain) return@LaunchedEffect
         position = player.positionMs / 1000f
         if (!playing) {
             while (true) {
@@ -158,7 +162,7 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, playe
         }
     }
     val active by remember(lines) {
-        derivedStateOf { lines.indexOfLast { it.start <= position + LEAD }.coerceAtLeast(0) }
+        derivedStateOf { if (plain) 0 else lines.indexOfLast { it.start <= position + LEAD }.coerceAtLeast(0) }
     }
     // Место строки среди видимых: паузы в счёт не идут (они свёрнуты), иначе в тексте, где пауза после
     // каждой строки, размытие и приглушение нарастали бы вдвое быстрее. Строка k — 2k, пауза перед ней — 2k − 1.
@@ -174,8 +178,8 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, playe
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var holdUntil by remember { mutableLongStateOf(0L) }
     LaunchedEffect(dragged) { if (dragged) holdUntil = Long.MAX_VALUE else if (holdUntil != 0L) holdUntil = System.currentTimeMillis() + HOLD_MS }
-    LaunchedEffect(active, holdUntil, selectionMode) {
-        if (selectionMode) return@LaunchedEffect
+    LaunchedEffect(active, holdUntil, selectionMode, plain) {
+        if (plain || selectionMode) return@LaunchedEffect
         val wait = holdUntil - System.currentTimeMillis()
         if (wait > HOLD_MS) return@LaunchedEffect // текст держат пальцем
         if (wait > 0) delay(wait)
@@ -214,7 +218,8 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, playe
                     Line(
                         line = line,
                         distance = (abs(places[index] - places[active]) + 1) / 2,
-                        filling = filling,
+                        filling = !plain && filling,
+                        plain = plain,
                         selectionMode = selectionMode,
                         selected = isSelected,
                         position = { position },
@@ -227,7 +232,7 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, playe
                                 } else {
                                     selectedIndices
                                 }
-                            } else {
+                            } else if (!plain) {
                                 player.seekTo((line.start * 1000).toLong())
                             }
                         },
@@ -244,7 +249,11 @@ private fun SyncedLyrics(track: Track, lyrics: Lyrics, store: LyricsStore, playe
             }
             item {
                 Text(
-                    lyrics.source + if (lyrics.kind == "word") " · по словам" else " · по строкам",
+                    lyrics.source + when (lyrics.kind) {
+                        "plain" -> " · без синхронизации"
+                        "word" -> " · по словам"
+                        else -> " · по строкам"
+                    },
                     Modifier.fillMaxWidth().padding(top = 24.dp).alpha(0.6f),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -334,6 +343,7 @@ private fun Line(
     line: LyricLine,
     distance: Int,
     filling: Boolean,
+    plain: Boolean,
     selectionMode: Boolean,
     selected: Boolean,
     position: () -> Float,
@@ -346,14 +356,14 @@ private fun Line(
     val text = remember(line) { line.words.joinToString("") { it.text } }
     val targetFade = when {
         selectionMode -> if (selected) 1f else 0.45f
-        filling -> 1f
+        plain || filling -> 1f
         else -> max(0.22f, DIM * (1f - 0.1f * max(0, distance - 1)))
     }
     val fade by animateFloatAsState(targetFade, tween(380, easing = EaseOutCubic), label = "fade")
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     // дальние строки размыты не сильнее шестой: раньше с восьмой размытие пропадало вовсе, и под размытыми
     // строками оказывались резкие
-    val blur = if (filling || selectionMode) 0.dp else 6.dp * (0.12f + 0.11f * (distance - 1).coerceIn(0, 5))
+    val blur = if (plain || filling || selectionMode) 0.dp else 6.dp * (0.12f + 0.11f * (distance - 1).coerceIn(0, 5))
     Text(
         text,
         modifier
@@ -385,6 +395,7 @@ private fun Line(
                 var offset = 0
                 var front = Float.NaN
                 var row = 0
+                var rtlRow = false
                 var done = Float.NaN // где фронт остановился на предыдущем слове
                 var doneRow = -1     // и в какой строке набора
                 for (word in line.words) {
@@ -398,23 +409,34 @@ private fun Line(
                     // в каждой строке набора по очереди, время делится по ширине отрезков
                     val firstRow = measured.getLineForOffset(first)
                     val lastRow = measured.getLineForOffset(last - 1)
+                    val wordRtl = measured.getBidiRunDirection(first) == ResolvedTextDirection.Rtl ||
+                        measured.getParagraphDirection(firstRow) == ResolvedTextDirection.Rtl
                     // Фронт мягкий, поэтому проходит отрезок с запасом на полуширину размытия: в конце слово
-                    // залито целиком. Начинает он не левее места, где закончил предыдущее слово, — назад не идёт.
-                    fun from(r: Int): Float {
-                        val left = (if (r == firstRow) measured.getHorizontalPosition(first, true) else measured.getLineLeft(r)) - feather
-                        return if (r == doneRow && !done.isNaN()) max(left, done) else left
+                    // залито целиком. Начинает он не раньше места, где закончил предыдущее слово, — назад не идёт.
+                    fun from(r: Int): Float = if (wordRtl) {
+                        val right = (if (r == firstRow) measured.getBoundingBox(first).right else measured.getLineRight(r)) + feather
+                        if (r == doneRow && !done.isNaN()) minOf(right, done) else right
+                    } else {
+                        val left = (if (r == firstRow) measured.getBoundingBox(first).left else measured.getLineLeft(r)) - feather
+                        if (r == doneRow && !done.isNaN()) max(left, done) else left
                     }
-                    fun to(r: Int): Float {
-                        val right = if (r == lastRow) measured.getHorizontalPosition(last, true) else measured.getLineRight(r)
-                        return max(right + feather, from(r))
+                    fun to(r: Int): Float = if (wordRtl) {
+                        val left = (if (r == lastRow) measured.getBoundingBox(last - 1).left else measured.getLineLeft(r)) - feather
+                        minOf(left, from(r))
+                    } else {
+                        val right = if (r == lastRow) measured.getBoundingBox(last - 1).right else measured.getLineRight(r)
+                        max(right + feather, from(r))
                     }
                     var total = 0f
-                    for (r in firstRow..lastRow) total += to(r) - from(r)
+                    for (r in firstRow..lastRow) total += abs(to(r) - from(r))
                     var left = total * part
                     for (r in firstRow..lastRow) {
-                        val length = to(r) - from(r)
+                        val f = from(r)
+                        val t = to(r)
+                        val length = abs(t - f)
                         row = r
-                        front = from(r) + minOf(left, length)
+                        rtlRow = wordRtl
+                        front = if (wordRtl) f - minOf(left, length) else f + minOf(left, length)
                         if (left <= length) break
                         left -= length
                     }
@@ -430,8 +452,8 @@ private fun Line(
                 clipRect(top = top, bottom = bottom) { drawText(measured, color) }
                 drawRect(
                     Brush.horizontalGradient(
-                        0f to Color.Black,
-                        1f to Color.Transparent,
+                        0f to if (rtlRow) Color.Transparent else Color.Black,
+                        1f to if (rtlRow) Color.Black else Color.Transparent,
                         startX = front - feather,
                         endX = front + feather,
                     ),
@@ -518,7 +540,7 @@ private class Cascade {
 }
 
 private val GAP_SHAPES = listOf(Shapes.Cookie4, Shapes.Clover4, Shapes.Cookie6)
-private val LINE_STYLE = TextStyle()
+private val LINE_STYLE = TextStyle(textDirection = TextDirection.Content)
 private val FEATHER = 6.dp          // полуширина мягкой границы заливки
 private const val LEAD = 0.25f      // строка становится текущей (и начинает ехать) чуть раньше, чем её поют
 private const val ANCHOR = 0.3f     // где держится активная строка, доля высоты

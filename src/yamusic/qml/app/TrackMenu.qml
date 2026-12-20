@@ -31,12 +31,19 @@ Item {
         const out = [{ id: "playlist:new", text: "Новый плейлист…", icon: "add" }]
         const model = Library.playlists
         const uid = Auth.account ? Auth.account.uid : undefined
+        const id = track.trackId ?? ""
         const own = []
         for (let i = 0; model && i < model.count; i++) {
             const p = model.get(i)
             if (uid !== undefined && uid !== null && String(p.uid) !== String(uid))
                 continue
-            own.push({ id: "playlist:" + p.kind, text: p.title, icon: "queue_music" })
+            const inPlaylist = id !== "" && Library.playlistMembershipRevision >= 0 && Library.isInPlaylist(id, p.kind)
+            own.push({
+                id: "playlist:" + p.kind,
+                text: p.title,
+                icon: "queue_music",
+                checked: inPlaylist
+            })
         }
         if (own.length > 0)
             out.push({ separator: true })
@@ -101,7 +108,14 @@ Item {
             { id: "queue", text: "Открыть очередь", icon: "queue_music" },
             { id: "sound", text: "Настройки звука", icon: "tune" },
             { separator: true },
-            { id: "playlist", text: "Добавить в плейлист", icon: "playlist_add", submenu: _playlistItems() },
+            { id: "playlist", text: "Добавить в плейлист", icon: "playlist_add", submenu: _playlistItems() }
+        )
+        const plKind = Number(track._playlistKind ?? 0)
+        if (plKind > 0) {
+            const plIndex = track._playlistIndex !== undefined ? Number(track._playlistIndex) : -1
+            items.push({ id: "playlist:remove:" + plKind + ":" + plIndex, text: "Удалить из плейлиста", icon: "delete_outline" })
+        }
+        items.push(
             { id: "share", text: "Поделиться", icon: "share", submenu: _shareItems() },
             { id: "goto:track", text: "Перейти к треку", icon: "music_note", enabled: hasAlbum },
             { id: "goto:album", text: "Перейти к альбому", icon: "album", enabled: hasAlbum },

@@ -133,9 +133,16 @@ impl StreamResolver for ApiResolver {
         let censor = self.censor.clone();
         async move {
             if use_censor {
-                if let Some(url) = censor.available_url(&track_id).await {
-                    tracing::debug!(track_id, "используется ссылка F_ckCensor");
-                    return Ok(replacement_stream(url));
+                if let Some(url) = censor.replacement_url(&track_id).await {
+                    match censor.cached_audio(&url).await {
+                        Ok(path) => return Ok(replacement_stream(path)),
+                        Err(error)
+                            if error
+                                .downcast_ref::<reqwest::Error>()
+                                .and_then(|e| e.status())
+                                .is_some_and(|s| matches!(s.as_u16(), 403 | 404 | 410)) => {}
+                        Err(_) => return Ok(replacement_stream(url)),
+                    }
                 }
             }
             let client = client.ok_or_else(|| NOT_SIGNED_IN.to_owned())?;
@@ -146,11 +153,6 @@ impl StreamResolver for ApiResolver {
                     Err(message) => message,
                 },
                 Err(e) => {
-                    if use_censor {
-                        if let Some(url) = censor.replacement_url(&track_id).await {
-                            return Ok(replacement_stream(url));
-                        }
-                    }
                     // YmClient объединяет 401 и 403 в Unauthorized.
                     if !matches!(e.status(), Some(401 | 403 | 404)) {
                         return Err(e.to_string());
@@ -159,7 +161,10 @@ impl StreamResolver for ApiResolver {
                 }
             };
             if use_censor {
-                if let Some(stream) = reissue(&client, &track_id, quality).await {
+                if let Some(mut stream) = reissue(&client, &track_id, quality).await {
+                    if let Ok(path) = censor.cached_audio(&stream.url).await {
+                        stream.url = path;
+                    }
                     return Ok(stream);
                 }
             }

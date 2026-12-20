@@ -429,6 +429,9 @@ Window {
             router.reset("settings")
         } else if (id === "playlist:new") {
             newPlaylistDialog.open(track)
+        } else if (id.startsWith("playlist:remove:")) {
+            const parts = id.split(":")
+            Library.removeFromPlaylist(track.trackId, Number(parts[2]), Number(parts[3]))
         } else if (id.startsWith("playlist:")) {
             Library.addToPlaylist(track, Number(id.slice("playlist:".length)))
         } else if (id === "share:track") {

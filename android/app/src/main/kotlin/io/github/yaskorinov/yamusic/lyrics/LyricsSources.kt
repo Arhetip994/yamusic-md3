@@ -45,6 +45,12 @@ class LyricLine(
 @Serializable
 class Lyrics(val source: String = "", val kind: String = "", val lines: List<LyricLine> = emptyList())
 
+internal fun lyricsPlusKind(lines: List<LyricLine>): String {
+    val text = lines.filterNot { it.gap }
+    if (text.isEmpty() || text.none { it.start != text.first().start }) return "plain"
+    return if (text.any { it.words.size > 1 }) "word" else "line"
+}
+
 /** [details] — ошибки источников: с ними «не найдено» ненадёжно и в кэш не идёт. */
 class LyricsResult(val lyrics: Lyrics?, val details: List<String>)
 
@@ -81,6 +87,7 @@ class LyricsSources(
 
         var neData: JsonObject? = null
         var mxmToken: String? = null
+        var plain: Lyrics? = null
 
         for (provider in effectiveOrder) {
             if (!effectiveEnabled.contains(provider.lowercase())) continue
@@ -100,7 +107,11 @@ class LyricsSources(
                 }
                 "lyricsplus" -> {
                     val lp = attempt("lyricsplus") { lyricsplusFetch(title, artist, duration) }
-                    if (!lp.isNullOrEmpty()) return LyricsResult(Lyrics("LyricsPlus", "word", lp), errors)
+                    if (!lp.isNullOrEmpty()) {
+                        val lyrics = Lyrics("LyricsPlus", lyricsPlusKind(lp), lp)
+                        if (lyrics.kind != "plain") return LyricsResult(lyrics, errors)
+                        plain = lyrics
+                    }
                 }
                 "betterlyrics portato" -> {
                     val portato = attempt("portato") { portatoFetch(title, artist, duration) }
@@ -172,7 +183,7 @@ class LyricsSources(
                 }
             }
         }
-        return LyricsResult(null, errors)
+        return LyricsResult(plain, errors)
     }
 
     // ── HTTP ─────────────────────────────────────────────────────────────────
@@ -355,26 +366,78 @@ class LyricsSources(
 
     private fun lrclibFetch(title: String, artist: String, album: String, duration: Float): String? {
         val headers = mapOf("Lrclib-Client" to "yamusic")
+        val found = mutableListOf<JsonElement>()
         val params = buildMap {
             put("track_name", title)
             put("artist_name", artist)
             if (album.isNotEmpty()) put("album_name", album)
-            if (duration > 0) put("duration", duration.roundToInt().toString())
+            if (duration > 0f) put("duration", duration.roundToInt().toString())
         }
         try {
-            val synced = getJson(url("https://lrclib.net/api/get", params), headers).text("syncedLyrics")
-            if (synced.isNotEmpty()) return synced
+            found.add(getJson(url("https://lrclib.net/api/get", params), headers))
         } catch (e: HttpStatus) {
             if (e.code != 404) throw e
         }
-        val query = mapOf("track_name" to cleanTitle(title), "artist_name" to primaryArtist(artist))
-        for (item in getJson(url("https://lrclib.net/api/search", query), headers) as? JsonArray ?: JsonArray(emptyList())) {
-            val synced = item.text("syncedLyrics")
-            if (synced.isEmpty()) continue
-            if (duration > 0 && abs(item.number("duration") - duration) > 5) continue
-            return synced
+        if (found.isEmpty() && album.isNotEmpty()) {
+            try {
+                found.add(getJson(url("https://lrclib.net/api/get", mapOf("track_name" to title, "artist_name" to artist)), headers))
+            } catch (_: Exception) {}
         }
-        return null
+        val art = primaryArtist(artist)
+        val clean = cleanTitle(title)
+        fun extendSearch(q: Map<String, String>) {
+            try {
+                val arr = getJson(url("https://lrclib.net/api/search", q), headers) as? JsonArray ?: return
+                found.addAll(arr)
+            } catch (e: Exception) {
+                if (found.isEmpty()) throw e
+            }
+        }
+        extendSearch(mapOf("track_name" to clean, "artist_name" to art))
+        pickLrclib(found, clean, art, duration)?.let { return it }
+        extendSearch(mapOf("q" to "$art $clean"))
+        pickLrclib(found, clean, art, duration)?.let { return it }
+        extendSearch(mapOf("q" to art))
+        return pickLrclib(found, clean, art, duration)
+    }
+
+    private fun pickLrclib(found: List<JsonElement>, cleanQueryTitle: String, primaryQueryArtist: String, duration: Float): String? {
+        data class LrcCand(val lrc: String, val duration: Float, val stamps: List<Float>) {
+            fun sameSync(other: LrcCand): Boolean {
+                val n = minOf(stamps.size, other.stamps.size)
+                return n > 0 && (0 until n).all { abs(stamps[it] - other.stamps[it]) <= 0.6f }
+            }
+        }
+        val ids = HashSet<Long>()
+        val all = mutableListOf<LrcCand>()
+        for (el in found) {
+            val lrc = el.text("syncedLyrics")
+            if (lrc.isEmpty()) continue
+            val id = ((el as? JsonObject)?.get("id") as? JsonPrimitive)?.content?.toLongOrNull()
+            if (id != null && !ids.add(id)) continue
+            if (!titleLike(cleanTitle(el.text("trackName")), cleanQueryTitle) ||
+                !similar(el.text("artistName"), primaryQueryArtist)
+            ) continue
+            val stamps = linesFromLrc(lrc).filter { it.second.isNotEmpty() }.take(3).map { it.first }
+            val candDur = el.number("duration").toFloat()
+            all.add(LrcCand(lrc, candDur, stamps))
+        }
+        if (all.isEmpty()) return null
+        if (duration <= 0f) return all.first().lrc
+        fun off(c: LrcCand) = abs(c.duration - duration)
+        val pool = all.filter { off(it) <= 3f }
+            .ifEmpty { all.filter { off(it) <= 6f } }
+            .ifEmpty { all.filter { off(it) <= 9f } }
+        if (pool.isEmpty()) return null
+        return pool.maxWithOrNull { a, b ->
+            fun score(c: LrcCand): Int {
+                val support = pool.count { it.sameSync(c) }
+                val copies = all.count { off(it) > 10f && it.sameSync(c) }
+                return 2 * support - copies
+            }
+            val cmp = score(a).compareTo(score(b))
+            if (cmp != 0) cmp else off(b).compareTo(off(a))
+        }?.lrc
     }
 
     private fun betterlyricsFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
@@ -473,6 +536,7 @@ class LyricsSources(
         val art = primaryArtist(artist)
         val d = duration.roundToInt().toString()
         val mirrors = listOf("https://lyricsplus.prjktla.my.id", "https://lyricsplus.binimum.org")
+        var plain: List<LyricLine>? = null
         for (base in mirrors) {
             try {
                 val jsonEl = getJson(
@@ -481,10 +545,13 @@ class LyricsSources(
                 )
                 val arr = (jsonEl as? JsonObject)?.get("lyrics") as? JsonArray ?: continue
                 val lines = parseLyricsplus(arr)
-                if (lines.isNotEmpty()) return lines
+                if (lines.isNotEmpty()) {
+                    if (lyricsPlusKind(lines) != "plain") return lines
+                    if (plain == null) plain = lines
+                }
             } catch (_: Exception) {}
         }
-        return null
+        return plain
     }
 
     private fun round3(v: Float): Float = (v * 1000f).roundToInt() / 1000f
@@ -512,7 +579,8 @@ class LyricsSources(
                     val fullText = words.joinToString("") { it.text }
                     if (!isPlaceholder(listOf(fullText))) {
                         val end = words.lastOrNull()?.end ?: (lineStart + 3f)
-                        lines.add(LyricLine(round3(lineStart), round3(end), words))
+                        val start = if (lineStart <= 0f) words.first().start else lineStart
+                        lines.add(LyricLine(round3(start), round3(end), words))
                     }
                 }
             } else {
@@ -522,7 +590,7 @@ class LyricsSources(
                 }
             }
         }
-        return lines
+        return lines.sortedBy { it.start }
     }
 
     private fun portatoFetch(title: String, artist: String, duration: Float): List<LyricLine>? {
@@ -788,6 +856,31 @@ private fun similar(a: String, b: String): Boolean {
     val x = norm(a)
     val y = norm(b)
     return x.isNotEmpty() && y.isNotEmpty() && (x == y || x in y || y in x)
+}
+
+private fun titleLike(a: String, b: String): Boolean {
+    if (similar(a, b)) return true
+    val sa = norm(a)
+    val sb = norm(b)
+    val longest = maxOf(sa.length, sb.length)
+    return longest >= 4 && levenshtein(sa, sb) <= longest * 0.2
+}
+
+private fun levenshtein(a: String, b: String): Int {
+    var prev = IntArray(b.length + 1) { it }
+    for (i in a.indices) {
+        val cur = IntArray(b.length + 1)
+        cur[0] = i + 1
+        for (j in b.indices) {
+            cur[j + 1] = minOf(
+                prev[j] + if (a[i] != b[j]) 1 else 0,
+                prev[j + 1] + 1,
+                cur[j] + 1,
+            )
+        }
+        prev = cur
+    }
+    return prev[b.length]
 }
 
 private fun fitsCandidate(

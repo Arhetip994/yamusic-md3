@@ -36,6 +36,7 @@ pub mod qobject {
         #[qproperty(QString, error_text, cxx_name = "errorText", READ, NOTIFY = error_changed)]
         #[qproperty(i32, likes_revision, cxx_name = "likesRevision", READ, NOTIFY = likes_changed)]
         #[qproperty(i32, pins_revision, cxx_name = "pinsRevision", READ, NOTIFY = pins_changed)]
+        #[qproperty(i32, playlist_membership_revision, cxx_name = "playlistMembershipRevision", READ, NOTIFY = playlist_membership_changed)]
         type Library = super::LibraryRust;
 
         fn playlists_ptr(self: &Library) -> *mut QObject;
@@ -51,6 +52,9 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "pinsChanged"]
         fn pins_changed(self: Pin<&mut Library>);
+        #[qsignal]
+        #[cxx_name = "playlistMembershipChanged"]
+        fn playlist_membership_changed(self: Pin<&mut Library>);
         #[qsignal]
         #[cxx_name = "serverStatsChanged"]
         fn server_stats_changed(self: Pin<&mut Library>);
@@ -76,6 +80,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "addToPlaylist"]
         fn add_to_playlist(self: &Library, track: &QMap_QString_QVariant, kind: i64);
+        #[qinvokable]
+        #[cxx_name = "removeFromPlaylist"]
+        fn remove_from_playlist(self: &Library, track_id: &QString, kind: i64, index_hint: i32);
+        #[qinvokable]
+        #[cxx_name = "isInPlaylist"]
+        fn is_in_playlist(self: &Library, track_id: &QString, kind: i64) -> bool;
         #[qinvokable]
         #[cxx_name = "createPlaylist"]
         fn create_playlist(self: &Library, title: &QString);
@@ -108,6 +118,7 @@ pub struct LibraryRust {
     error_text: QString,
     likes_revision: i32,
     pins_revision: i32,
+    playlist_membership_revision: i32,
 }
 
 impl Default for LibraryRust {
@@ -125,6 +136,7 @@ impl Default for LibraryRust {
             error_text: QString::default(),
             likes_revision: 0,
             pins_revision: 0,
+            playlist_membership_revision: 0,
         }
     }
 }
@@ -186,6 +198,15 @@ impl qobject::Library {
         }
     }
 
+    fn remove_from_playlist(&self, track_id: &QString, kind: i64, index_hint: i32) {
+        let hint = (index_hint >= 0).then_some(index_hint as usize);
+        ctx().services.library.remove_from_playlist(track_id.to_string(), kind, hint);
+    }
+
+    fn is_in_playlist(&self, track_id: &QString, kind: i64) -> bool {
+        ctx().services.library.is_in_playlist(&track_id.to_string(), kind)
+    }
+
     fn create_playlist(&self, title: &QString) {
         let title = title.to_string().trim().to_owned();
         if !title.is_empty() {
@@ -242,6 +263,14 @@ impl qobject::Library {
         }
     }
 
+    fn sync_playlist_membership(mut self: Pin<&mut Self>) {
+        let revision = ctx().services.library.playlist_membership_revision() as i32;
+        if self.playlist_membership_revision != revision {
+            self.as_mut().rust_mut().playlist_membership_revision = revision;
+            self.playlist_membership_changed();
+        }
+    }
+
     fn sync_server_stats(mut self: Pin<&mut Self>) {
         let library = &ctx().services.library;
         let top = library.server_top_artists();
@@ -288,6 +317,7 @@ impl qobject::Library {
         self.as_mut().sync_error();
         self.as_mut().sync_likes();
         self.as_mut().sync_pins();
+        self.as_mut().sync_playlist_membership();
         self.sync_server_stats();
     }
 
@@ -311,6 +341,7 @@ impl qobject::Library {
             LibraryEvent::LikesChanged => self.sync_likes(),
             LibraryEvent::ErrorChanged => self.sync_error(),
             LibraryEvent::PinsChanged => self.sync_pins(),
+            LibraryEvent::PlaylistMembershipChanged => self.sync_playlist_membership(),
             LibraryEvent::ServerStatsChanged => self.sync_server_stats(),
             LibraryEvent::Notice(text) => self.notice(QString::from(text.as_str())),
             LibraryEvent::Feedback { .. } => {}

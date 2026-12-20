@@ -175,11 +175,20 @@ rm -rf "$DIR/.venv"
 mkdir -p "$BIN" "$APPS" "$ICONS"
 {
     echo '#!/bin/sh'
+    echo 'CAELESTIA_ICON="$HOME/.config/quickshell/caelestia/assets/icons/yet-another-monochrome-icon-set/apps/scalable/yamusic.svg"'
+    echo 'MONO_SRC="$HOME/.local/share/icons/hicolor/symbolic/apps/yamusic-symbolic.svg"'
+    echo '[ -d "$(dirname "$CAELESTIA_ICON")" ] && [ ! -e "$CAELESTIA_ICON" ] && [ -f "$MONO_SRC" ] && cp "$MONO_SRC" "$CAELESTIA_ICON" 2>/dev/null || true'
     [ -n "$QT_PRIVATE" ] && echo "export LD_LIBRARY_PATH=\"$QT_PRIVATE/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\""
     echo "exec \"$DIR/bin/yamusic\" \"\$@\""
 } > "$BIN/yamusic"
 chmod +x "$BIN/yamusic"
 cp "$DIR/src/yamusic/assets/yamusic.svg" "$ICONS/yamusic.svg"
+if [ -f "$DIR/src/yamusic/assets/yamusic-monochrome.svg" ]; then
+    mkdir -p "$HOME/.local/share/icons/hicolor/symbolic/apps"
+    cp "$DIR/src/yamusic/assets/yamusic-monochrome.svg" "$HOME/.local/share/icons/hicolor/symbolic/apps/yamusic-symbolic.svg"
+    CAELESTIA_ICONS="$HOME/.config/quickshell/caelestia/assets/icons/yet-another-monochrome-icon-set/apps/scalable"
+    [ -d "$CAELESTIA_ICONS" ] && cp "$DIR/src/yamusic/assets/yamusic-monochrome.svg" "$CAELESTIA_ICONS/yamusic.svg" || true
+fi
 cat > "$APPS/yamusic.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application

@@ -12,6 +12,9 @@ TrackListPage {
     property string playlistTitle
     property string cover
 
+    playlistUid: uid
+    playlistKind: kind
+
     title: playlistTitle
     overline: "ПЛЕЙЛИСТ"
     heroImage: cover

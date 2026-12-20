@@ -12,6 +12,7 @@ ym-player.workspace = true
 ym-lyrics.workspace = true
 ym-platform.workspace = true
 tokio.workspace = true
+tempfile = "3"
 futures.workspace = true
 reqwest.workspace = true
 hmac.workspace = true

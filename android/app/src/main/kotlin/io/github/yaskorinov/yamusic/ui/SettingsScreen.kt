@@ -178,6 +178,11 @@ fun SettingsScreen(app: App, contentPadding: PaddingValues, onOpenConnect: () ->
                         SettingRow("Качество звука", QUALITY_HINTS[quality].orEmpty(), stacked = true) {
                             Segments(QUALITY_SEGMENTS, QUALITIES.indexOf(quality), { settings.quality.value = QUALITIES[it] }, compact = true)
                         }
+                        Toggle(
+                            "Восстановление недоступных треков",
+                            "Использовать базу F_ckCensor и искать доступные переиздания в Яндекс Музыке",
+                            settings.censorEnabled,
+                        )
                         val crossfade by settings.crossfade.flow.collectAsStateWithLifecycle()
                         SettingRow(
                             "Плавный переход между треками",
@@ -239,11 +244,21 @@ fun SettingsScreen(app: App, contentPadding: PaddingValues, onOpenConnect: () ->
                         SettingRow(
                             "Скачано: ${tracksCount(done.size)}" + if (megabytes > 0) " · $megabytes МБ" else "",
                             when {
-                                pending.isEmpty() -> "Скачанные треки играют без сети. Кнопка скачивания — в шапке плейлиста или альбома"
-                                status.isNotEmpty() -> "В очереди ещё ${pending.size}. $status"
-                                else -> "Скачивается, в очереди ещё ${pending.size}"
+                                pending.isNotEmpty() && status.isNotEmpty() -> "В очереди ещё ${pending.size}. $status"
+                                pending.isNotEmpty() -> "Скачивается, в очереди ещё ${pending.size}"
+                                status.isNotEmpty() -> status
+                                else -> "Скачанные треки играют без сети. Кнопка скачивания — в шапке плейлиста или альбома"
                             },
                         )
+                        OutlinedButton(
+                            onClick = { app.downloads.cacheCensorVersions() },
+                            enabled = done.isNotEmpty() || pending.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Symbol("refresh", size = 18.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Кэшировать версии F_ckCensor")
+                        }
                         Toggle("Только по Wi-Fi", "Не тратить мобильный трафик на скачивание", settings.downloadOnWifiOnly)
                         Toggle("Скачивать избранное при воспроизведении", "Если играет трек из «Мне нравится» и он ещё не сохранён — скачать его", settings.autoDownloadLikedOnPlay)
                         Toggle("Скачивать при лайке", "Автоматически ставить трек на скачивание при нажатии лайка", settings.autoDownloadOnLike)

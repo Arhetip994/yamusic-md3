@@ -18,6 +18,7 @@ import io.github.yaskorinov.yamusic.data.Settings
 import io.github.yaskorinov.yamusic.data.TokenStore
 import io.github.yaskorinov.yamusic.data.Wave
 import io.github.yaskorinov.yamusic.lyrics.LyricsStore
+import io.github.yaskorinov.yamusic.playback.CensorDatabase
 import io.github.yaskorinov.yamusic.playback.LevelMeter
 import io.github.yaskorinov.yamusic.playback.PlaybackTracker
 import io.github.yaskorinov.yamusic.playback.PlayerConnection
@@ -39,8 +40,13 @@ class App : Application(), SingletonImageLoader.Factory {
     val session by lazy { Session(scope, api, TokenStore(this)) }
     val settings by lazy { Settings(this) }
     val library by lazy { Library(scope, api, session, filesDir) }
-    val downloads by lazy { Downloads(scope, api, http, settings, this) }
-    val player by lazy { PlayerConnection(this) }
+    internal val censorDatabase by lazy { CensorDatabase(http, scope) }
+    val downloads by lazy {
+        Downloads(scope, api, http, settings, this) { id ->
+            if (settings.censorEnabled.value) censorDatabase.lookup(id) else null
+        }
+    }
+    val player by lazy { PlayerConnection(this, settings) }
     val stats by lazy { io.github.yaskorinov.yamusic.data.ListeningStats(scope, filesDir) }
     val reporter by lazy { PlayReporter(scope, api, session, settings) }
     val wave by lazy { Wave(scope, api, session, settings, player) { tracker } }
@@ -55,6 +61,14 @@ class App : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         player.attachConnectClient(connect, scope)
+        scope.launch {
+            settings.censorEnabled.flow.collect { enabled ->
+                if (enabled) {
+                    censorDatabase.refresh()
+                    downloads.kick()
+                }
+            }
+        }
         library.onFeedback = wave::liked // оба подписываются на вход
         library.onLiked = { track ->
             if (settings.autoDownloadOnLike.value) {

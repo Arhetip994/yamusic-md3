@@ -22,7 +22,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 @Serializable
-class Downloaded(val track: Track, val file: String, val codec: String = "", val bitrate: Int = 0, val size: Long = 0)
+class Downloaded(
+    val track: Track,
+    val file: String,
+    val codec: String = "",
+    val bitrate: Int = 0,
+    val size: Long = 0,
+    val source: String = "yandex",
+)
 
 @Serializable
 private class DownloadIndex(val done: List<Downloaded> = emptyList(), val pending: List<Track> = emptyList())
@@ -37,6 +44,7 @@ class Downloads(
     private val http: OkHttpClient,
     private val settings: Settings,
     context: Context,
+    private val censorUrl: suspend (String) -> String? = { null },
 ) {
     private val dir = File(context.filesDir, "tracks").apply { mkdirs() }
     private val indexFile = File(context.filesDir, "downloads.json")
@@ -59,6 +67,9 @@ class Downloads(
     val list = TrackList()
 
     private var job: Job? = null
+    private var censorCacheRequested = false
+
+    private class ReplacementUnavailable : IOException()
 
     init {
         try {
@@ -76,10 +87,22 @@ class Downloads(
 
     fun enqueue(tracks: List<Track>) {
         val known = _done.value.keys + _pending.value.map { it.id }
-        val fresh = tracks.filter { it.available && it.id !in known }.distinctBy { it.id }
+        val fresh = tracks.filter { (it.available || settings.censorEnabled.value) && it.id !in known }.distinctBy { it.id }
         if (fresh.isEmpty()) return
         _pending.value = _pending.value + fresh
         save()
+        kick()
+    }
+
+    /** Вручную проверить офлайн-треки и сохранить найденные версии F_ckCensor. */
+    fun cacheCensorVersions() {
+        if (_done.value.isEmpty() && _pending.value.isEmpty()) {
+            _status.value = "Сначала скачайте треки для офлайн-прослушивания"
+            return
+        }
+        settings.censorEnabled.value = true
+        censorCacheRequested = true
+        _status.value = "Подготовка кэша F_ckCensor"
         kick()
     }
 
@@ -96,7 +119,9 @@ class Downloads(
 
     /** Продолжить очередь: при запуске, новом задании и появлении сети. */
     fun kick() {
-        if (job?.isActive == true || _pending.value.isEmpty()) return
+        if (job?.isActive == true ||
+            (_pending.value.isEmpty() && !hasCensorUpgradeCandidates() && !censorCacheRequested)
+        ) return
         job = scope.launch {
             while (true) {
                 val track = _pending.value.firstOrNull() ?: break
@@ -127,11 +152,90 @@ class Downloads(
                 _pending.value = _pending.value.filterNot { it.id == track.id }
                 save()
             }
-            _status.value = ""
+            val requested = censorCacheRequested
+            censorCacheRequested = false
+            val upgradeCandidates = _done.value.values.filter { requested || needsCensorUpgrade(it) }
+            val complete = upgradeDownloadedTracksToCensor(upgradeCandidates, requested)
+            if (complete) {
+                if (!requested) _status.value = ""
+            } else if (requested) {
+                censorCacheRequested = true
+            }
+            if (censorCacheRequested && complete) {
+                job = null
+                kick()
+            }
         }
     }
 
+    private fun hasCensorUpgradeCandidates(): Boolean =
+        settings.censorEnabled.value && _done.value.values.any(::needsCensorUpgrade)
+
+    private fun needsCensorUpgrade(downloaded: Downloaded): Boolean =
+        downloaded.source != "censor" || !File(dir, downloaded.file).isFile
+
+    /** Обновить прежние офлайн-файлы Яндекса, не удаляя их до успешной загрузки замены. */
+    private suspend fun upgradeDownloadedTracksToCensor(candidates: List<Downloaded>, reportProgress: Boolean): Boolean {
+        if (!settings.censorEnabled.value) return true
+        var updated = 0
+        var alreadyCached = 0
+        var withoutReplacement = 0
+        for ((index, downloaded) in candidates.withIndex()) {
+            if (_done.value[downloaded.track.id]?.file != downloaded.file) continue
+            if (downloaded.source == "censor" && File(dir, downloaded.file).isFile) {
+                alreadyCached++
+                continue
+            }
+            if (connectivity.activeNetwork == null) {
+                _status.value = "Нет сети"
+                return false
+            }
+            if (settings.downloadOnWifiOnly.value && connectivity.isActiveNetworkMetered) {
+                _status.value = "Ждём Wi-Fi"
+                return false
+            }
+
+            if (reportProgress) _status.value = "Кэш F_ckCensor: ${index + 1} из ${candidates.size}"
+            val url = censorUrl(downloaded.track.id)
+            if (url == null) {
+                withoutReplacement++
+                continue
+            }
+            val replacement = try {
+                withContext(Dispatchers.IO) { downloadUrl(downloaded.track, url, "mp3", 0, censor = true) }
+            } catch (_: ReplacementUnavailable) {
+                withoutReplacement++
+                continue
+            } catch (e: IOException) {
+                _status.value = "Обновление офлайн-кэша прервано: ${e.message}"
+                return false
+            }
+
+            if (_done.value[downloaded.track.id]?.file == downloaded.file) {
+                publish(_done.value + (downloaded.track.id to replacement))
+                saveAndWait()
+                withContext(Dispatchers.IO) { File(dir, downloaded.file).delete() }
+                updated++
+            } else {
+                withContext(Dispatchers.IO) { File(dir, replacement.file).delete() }
+            }
+        }
+        if (reportProgress) {
+            _status.value = "Кэш F_ckCensor готов: $alreadyCached уже сохранено, $updated обновлено, без замены — $withoutReplacement"
+        }
+        return true
+    }
+
     private suspend fun download(track: Track): Downloaded {
+        val replacementUrl = censorUrl(track.id)
+        if (replacementUrl != null) {
+            try {
+                return downloadUrl(track, replacementUrl, "mp3", 0, censor = true)
+            } catch (e: IOException) {
+                Log.w(TAG, "замену F_ckCensor для ${track.id} не скачать, пробуем Яндекс: ${e.message}")
+            }
+        }
+
         val quality = when (val chosen = settings.quality.value) {
             "auto" -> if (connectivity.isActiveNetworkMetered) "hq" else "lossless"
             else -> chosen
@@ -142,24 +246,46 @@ class Downloads(
             if (quality == "hq" || e.unauthorized) throw e
             api.streamInfo(track.id, "hq")
         }
-        val name = "${track.id}.${extension(info.codec)}"
+        return downloadUrl(track, info.url, info.codec, info.bitrate)
+    }
+
+    private suspend fun downloadUrl(
+        track: Track,
+        url: String,
+        codec: String,
+        bitrate: Int,
+        censor: Boolean = false,
+    ): Downloaded {
+        val name = if (censor) "${track.id}.fc.${extension(codec)}" else "${track.id}.${extension(codec)}"
         val part = File(dir, "$name.part")
-        http.newCall(Request.Builder().url(info.url).build()).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            part.outputStream().use { out ->
-                val source = response.body.byteStream()
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    scope.coroutineContext.ensureActive()
-                    val read = source.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
+        try {
+            http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    if (censor && response.code in listOf(403, 404, 410)) throw ReplacementUnavailable()
+                    throw IOException("HTTP ${response.code}")
+                }
+                part.outputStream().use { out ->
+                    val source = response.body.byteStream()
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        scope.coroutineContext.ensureActive()
+                        val read = source.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                    }
                 }
             }
+            val file = File(dir, name)
+            if (file.exists() && !file.delete()) throw IOException("не удалось заменить старый файл")
+            if (!part.renameTo(file)) throw IOException("не удалось сохранить файл")
+            if (file.length() == 0L) {
+                file.delete()
+                throw IOException("получен пустой файл")
+            }
+            return Downloaded(track, name, codec, bitrate, file.length(), if (censor) "censor" else "yandex")
+        } finally {
+            part.delete()
         }
-        val file = File(dir, name)
-        if (!part.renameTo(file)) throw IOException("не удалось сохранить файл")
-        return Downloaded(track, name, info.codec, info.bitrate, file.length())
     }
 
     private fun publish(done: Map<String, Downloaded>) {
@@ -168,12 +294,16 @@ class Downloads(
     }
 
     private fun save() {
+        scope.launch(disk) { writeIndex() }
+    }
+
+    private suspend fun saveAndWait() = withContext(disk) { writeIndex() }
+
+    private fun writeIndex() {
         val index = DownloadIndex(_done.value.values.toList(), _pending.value)
-        scope.launch(disk) {
-            val part = File(indexFile.path + ".part")
-            part.writeText(json.encodeToString(DownloadIndex.serializer(), index))
-            part.renameTo(indexFile)
-        }
+        val part = File(indexFile.path + ".part")
+        part.writeText(json.encodeToString(DownloadIndex.serializer(), index))
+        if (!part.renameTo(indexFile)) throw IOException("не удалось сохранить индекс скачанных треков")
     }
 
     private fun extension(codec: String): String = when {

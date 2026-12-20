@@ -95,6 +95,12 @@ fun TrackDto.toTrack(): Track {
     )
 }
 
+internal fun Track.matchesReissue(other: Track): Boolean =
+    other.available && other.id.isNotBlank() && id != other.id &&
+        title.isNotBlank() && title == other.title && version == other.version &&
+        durationMs > 0 && durationMs == other.durationMs && artistRefs.isNotEmpty() &&
+        artistRefs.map { it.id } == other.artistRefs.map { it.id }
+
 class StreamInfo(val url: String, val codec: String, val bitrate: Int)
 
 @Serializable

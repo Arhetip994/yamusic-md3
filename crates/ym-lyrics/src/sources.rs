@@ -713,6 +713,7 @@ pub async fn lyricsplus_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Re
     let artist = primary_artist(&query.artist);
     let d = query.duration.round() as i64;
     let mirrors = ["https://lyricsplus.prjktla.my.id", "https://lyricsplus.binimum.org"];
+    let mut plain = None;
 
     for base in mirrors {
         let url = format!("{base}/v2/lyrics/get");
@@ -728,13 +729,17 @@ pub async fn lyricsplus_fetch(http: &reqwest::Client, query: &LyricsQuery) -> Re
                 if let Some(arr) = val.get("lyrics").filter(|v| v.is_array()) {
                     let lines = parse_lyricsplus(arr);
                     if !lines.is_empty() {
+                        if crate::lrc::lyricsplus_kind(&lines) == "plain" {
+                            plain.get_or_insert(lines);
+                            continue;
+                        }
                         return Ok(Some(lines));
                     }
                 }
             }
         }
     }
-    Ok(None)
+    Ok(plain)
 }
 
 // ── BetterLyrics Portato (QQ Music karaoke timings) ──────────────────────────

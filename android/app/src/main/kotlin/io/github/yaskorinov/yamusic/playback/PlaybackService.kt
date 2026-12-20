@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -43,12 +44,24 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var resolver: TrackUrlResolver
     private var crossfader: Crossfader? = null
+    private var widgetPlayer: Player? = null
+    private val widgetHandler = Handler(Looper.getMainLooper())
+    private val widgetTicker = object : Runnable {
+        override fun run() {
+            val player = widgetPlayer ?: return
+            updateWidget(player)
+            if (player.isPlaying) widgetHandler.postDelayed(this, 1000L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         val app = application as App
         val connectivity = getSystemService(ConnectivityManager::class.java)
-        resolver = TrackUrlResolver(app.api, connectivity, app.settings, app.downloads)
+        val censor = app.censorDatabase
+        if (app.settings.censorEnabled.value) censor.refresh()
+        val replacements = ReplacementCache(app.http, cacheDir.resolve("replacements"))
+        resolver = TrackUrlResolver(app.api, connectivity, app.settings, app.downloads, censor, replacements, app.player::reportSource)
         // DefaultDataSource поверх OkHttp: сеть — через общий клиент, скачанные треки — как файлы
         val dataSource = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.http)), resolver)
         val mediaSources = DefaultMediaSourceFactory(dataSource)
@@ -59,14 +72,23 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true) // выдернули наушники — пауза
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        widgetPlayer = player
         player.addListener(Recovery(player))
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                YaMusicWidget.update(this@PlaybackService, mediaItem?.toTrack(), player.isPlaying)
+                updateWidget(player)
+                scheduleWidgetUpdates()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                YaMusicWidget.update(this@PlaybackService, player.currentMediaItem?.toTrack(), isPlaying)
+                updateWidget(player)
+                scheduleWidgetUpdates()
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) || events.contains(Player.EVENT_REPEAT_MODE_CHANGED)) {
+                    updateWidget(player)
+                }
             }
         })
         app.tracker = PlaybackTracker(player, listOf(app.reporter, app.wave, app.stats))
@@ -93,8 +115,34 @@ class PlaybackService : MediaSessionService() {
             }
             YaMusicWidget.ACTION_NEXT -> player?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() }
             YaMusicWidget.ACTION_PREV -> player?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() }
+            YaMusicWidget.ACTION_SHUFFLE -> player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+            YaMusicWidget.ACTION_REPEAT -> player?.let {
+                it.repeatMode = when (it.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+            }
         }
+        player?.let { updateWidget(it) }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun updateWidget(player: Player) {
+        YaMusicWidget.update(
+            this,
+            player.currentMediaItem?.toTrack(),
+            player.isPlaying,
+            player.currentPosition,
+            player.duration,
+            player.shuffleModeEnabled,
+            player.repeatMode,
+        )
+    }
+
+    private fun scheduleWidgetUpdates() {
+        widgetHandler.removeCallbacks(widgetTicker)
+        if (widgetPlayer?.isPlaying == true) widgetHandler.post(widgetTicker)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -107,6 +155,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         val app = application as App
+        widgetHandler.removeCallbacks(widgetTicker)
+        widgetPlayer = null
         crossfader?.release()
         crossfader = null
         app.tracker?.release()
@@ -147,7 +197,10 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) failures = 0
+            if (isPlaying) {
+                failures = 0
+                retried = null
+            }
         }
     }
 

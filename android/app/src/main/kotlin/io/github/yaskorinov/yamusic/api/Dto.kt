@@ -156,6 +156,7 @@ class AlbumDto(
     val ogImage: String = "",
     val artists: List<NamedDto> = emptyList(),
     val volumes: List<List<TrackDto>> = emptyList(),
+    val duplicates: List<NamedDto> = emptyList(),
 )
 
 @Serializable
@@ -177,7 +178,11 @@ class LikedArtistItemDto(
 class ArtistCoverDto(val uri: String = "")
 
 @Serializable
+class ArtistStatsDto(val lastMonthListeners: Long? = null)
+
+@Serializable
 class ArtistBriefDto(
+    val stats: ArtistStatsDto? = null,
     val artist: ArtistDto = ArtistDto(),
     val popularTracks: List<TrackDto> = emptyList(),
     val albums: List<AlbumDto> = emptyList(),

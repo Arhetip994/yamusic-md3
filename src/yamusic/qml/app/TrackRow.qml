@@ -29,9 +29,13 @@ Item {
     Behavior on _albumT { NumberAnimation { duration: Theme.motion.spatialDefault; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.motion.emphasized } }
     property var track: null           // полный словарь трека для меню; без него — собирается из полей
     property bool highlighted: false   // вспышка «перейти к треку»
+    property bool canRemoveFromPlaylist: false
+    property int playlistKind: 0
+    property int playlistIndex: -1
 
     signal activated()                 // клик — воспроизвести
     signal likeClicked()               // клик по сердцу
+    signal removeClicked()             // клик по «Удалить из плейлиста»
 
     implicitHeight: 64
 
@@ -47,7 +51,11 @@ Item {
 
     function openMenu(item, x, y) {
         const p = item.mapToItem(null, x, y)
-        Catalog.requestTrackMenu(trackData(), p.x, p.y)
+        let data = trackData()
+        if (canRemoveFromPlaylist && playlistKind > 0) {
+            data = Object.assign({}, data, { _playlistKind: playlistKind, _playlistIndex: playlistIndex })
+        }
+        Catalog.requestTrackMenu(data, p.x, p.y)
     }
 
     function _time(ms) {
@@ -175,6 +183,22 @@ Item {
                 radius: width / 2
                 visible: root.liked || rowHover.hovered
                 onClicked: root.likeClicked()
+            }
+        }
+
+        Item {
+            implicitWidth: 32
+            implicitHeight: 32
+            visible: root.canRemoveFromPlaylist
+            IconButton {
+                id: removeButton
+                anchors.fill: parent
+                icon: "delete_outline"
+                size: "xs"
+                iconSize: 20
+                opacity: rowHover.hovered || pressed ? 1 : 0
+                visible: opacity > 0
+                onClicked: root.removeClicked()
             }
         }
 

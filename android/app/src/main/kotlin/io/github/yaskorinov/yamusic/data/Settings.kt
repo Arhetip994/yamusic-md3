@@ -43,6 +43,7 @@ class Settings(context: Context) {
 
     /** auto — без потерь по Wi-Fi и AAC по мобильной сети; lossless | hq | nq — всегда так. */
     val quality = string("quality", "auto")
+    val censorEnabled = bool("censorEnabled", true)
 
     // --- оформление: те же настройки и значения по умолчанию, что в десктопном клиенте ---
 

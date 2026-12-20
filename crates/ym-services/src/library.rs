@@ -57,23 +57,33 @@ impl FeedbackKind {
 pub enum LibraryEvent {
     Playlists(ListChange<PlaylistItem>),
     Liked(ListChange<TrackItem>),
-    PlaylistTracks { key: PlaylistKey, change: ListChange<TrackItem> },
+    PlaylistTracks {
+        key: PlaylistKey,
+        change: ListChange<TrackItem>,
+    },
     /// likes_revision() изменился
     LikesChanged,
     /// error_text() изменился
     ErrorChanged,
     /// закреплённые волны изменились (pins_revision())
     PinsChanged,
+    /// состав треков в своих плейлистах изменился (playlist_membership_revision())
+    PlaylistMembershipChanged,
     /// Короткое сообщение для пользователя (меню трека): «Добавлено в «X»», «Плейлист «X» создан», «Волна закреплена»…
     Notice(String),
-    Feedback { kind: FeedbackKind, track: TrackItem },
+    Feedback {
+        kind: FeedbackKind,
+        track: TrackItem,
+    },
     ServerStatsChanged,
 }
 
 /// Устаревшая ревизия плейлиста: 412, 409 или 400 wrong-revision.
 pub fn is_stale_revision(error: &ApiError) -> bool {
     match error {
-        ApiError::Http { status: 409 | 412, .. } => true,
+        ApiError::Http {
+            status: 409 | 412, ..
+        } => true,
         ApiError::BadRequest { code, message } => {
             let text = format!("{code} {message}").to_lowercase();
             text.contains("revision")
@@ -85,6 +95,31 @@ pub fn is_stale_revision(error: &ApiError) -> bool {
 /// id трека без альбома ("123:456" → "123")
 fn bare_id(id: &str) -> &str {
     id.split(':').next().unwrap_or(id)
+}
+
+fn collect_track_ids_from_shorts(shorts: &[TrackShort]) -> HashSet<String> {
+    shorts
+        .iter()
+        .map(|s| bare_id(&s.full_id()).to_owned())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+fn collect_track_ids_from_items(items: &[TrackItem]) -> HashSet<String> {
+    items
+        .iter()
+        .map(|t| bare_id(&t.track_id).to_owned())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+fn playlist_contains_track(playlist: &Playlist, track_id: &str) -> bool {
+    let target = bare_id(track_id);
+    !target.is_empty()
+        && playlist
+            .tracks
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|s| bare_id(&s.full_id()) == target))
 }
 
 /// Треки плейлиста в исходном порядке: у элементов без трека — дозапрошенные (по id).
@@ -103,6 +138,11 @@ fn merge_tracks(shorts: &[TrackShort], fetched: Vec<ym_api::models::Track>) -> V
         .collect()
 }
 
+enum InsertOutcome {
+    Added(Playlist),
+    AlreadyPresent(Playlist),
+}
+
 #[derive(Default)]
 struct State {
     generation: u64,
@@ -115,6 +155,9 @@ struct State {
     error: String,
     /// загруженные модели плейлистов (для вставки после «Добавить в плейлист»)
     playlist_tracks: HashMap<PlaylistKey, Vec<TrackItem>>,
+    /// множество bare_id треков в каждом своём плейлисте (для защиты от дублей и отметок в меню)
+    playlist_track_ids: HashMap<PlaylistKey, HashSet<String>>,
+    playlist_membership_revision: u64,
     /// сиды закреплённых волн (несколько сидов — через запятую)
     pins: HashSet<String>,
     pins_revision: u64,
@@ -169,7 +212,9 @@ impl LibraryService {
     }
 
     pub fn refresh(&self) {
-        let Some((client, account)) = self.auth.session() else { return };
+        let Some((client, account)) = self.auth.session() else {
+            return;
+        };
         let Some(me) = self.me.upgrade() else { return };
         let uid = account.uid;
         let epoch = {
@@ -189,13 +234,38 @@ impl LibraryService {
         self.rt.spawn(async move {
             match c.users_playlists_list(uid).await {
                 Ok(list) => {
-                    let items: Vec<PlaylistItem> = list.iter().map(PlaylistItem::from_playlist).collect();
+                    let items: Vec<PlaylistItem> =
+                        list.iter().map(PlaylistItem::from_playlist).collect();
+                    let mut prefetch_keys = Vec::new();
                     this.with_current(epoch, |st, ev| {
+                        let mut changed_membership = false;
+                        for p in &list {
+                            let Some(kind) = p.kind else { continue };
+                            let owner = p.owner_uid().unwrap_or(uid);
+                            if owner != uid {
+                                continue;
+                            }
+                            let key = PlaylistKey { uid: owner, kind };
+                            if let Some(shorts) = p.tracks.as_ref().filter(|t| !t.is_empty()) {
+                                st.playlist_track_ids
+                                    .insert(key, collect_track_ids_from_shorts(shorts));
+                                changed_membership = true;
+                            } else if !st.playlist_track_ids.contains_key(&key) {
+                                prefetch_keys.push(key);
+                            }
+                        }
+                        if changed_membership {
+                            st.playlist_membership_revision += 1;
+                            ev(LibraryEvent::PlaylistMembershipChanged);
+                        }
                         st.playlists = items.clone();
                         st.playlists_loading = false;
                         ev(LibraryEvent::Playlists(ListChange::Reset(items)));
                         ev(LibraryEvent::Playlists(ListChange::Loading(false)));
                     });
+                    if !prefetch_keys.is_empty() {
+                        this.prefetch_playlist_ids(&c, epoch, prefetch_keys).await;
+                    }
                 }
                 Err(e) => this.failed(epoch, &e),
             }
@@ -209,10 +279,12 @@ impl LibraryService {
         });
 
         let (this, c) = (me.clone(), client.clone());
-        self.rt.spawn(async move { me.load_pins(&client, epoch).await });
+        self.rt
+            .spawn(async move { me.load_pins(&client, epoch).await });
 
         let (this2, c2) = (this.clone(), c.clone());
-        self.rt.spawn(async move { this2.load_server_stats(&c2, epoch).await });
+        self.rt
+            .spawn(async move { this2.load_server_stats(&c2, epoch).await });
     }
 
     async fn load_server_stats(&self, client: &YmClient, epoch: u64) {
@@ -304,40 +376,69 @@ impl LibraryService {
 
     /// Загрузить/перезагрузить треки плейлиста → PlaylistTracks{key, Loading(true), Reset, Loading(false)}.
     pub fn load_playlist(&self, key: PlaylistKey) {
-        let Some(client) = self.auth.client() else { return };
+        let Some(client) = self.auth.client() else {
+            return;
+        };
         let Some(me) = self.me.upgrade() else { return };
         let epoch = {
             let st = lock(&self.state);
-            self.emit(LibraryEvent::PlaylistTracks { key, change: ListChange::Loading(true) });
+            self.emit(LibraryEvent::PlaylistTracks {
+                key,
+                change: ListChange::Loading(true),
+            });
             st.generation
         };
         self.rt.spawn(async move {
             match Self::fetch_playlist_tracks(&client, key).await {
                 Ok(items) => {
                     me.with_current(epoch, |st, ev| {
+                        st.playlist_track_ids
+                            .insert(key, collect_track_ids_from_items(&items));
+                        st.playlist_membership_revision += 1;
+                        ev(LibraryEvent::PlaylistMembershipChanged);
                         st.playlist_tracks.insert(key, items.clone());
-                        ev(LibraryEvent::PlaylistTracks { key, change: ListChange::Reset(items) });
-                        ev(LibraryEvent::PlaylistTracks { key, change: ListChange::Loading(false) });
+                        ev(LibraryEvent::PlaylistTracks {
+                            key,
+                            change: ListChange::Reset(items),
+                        });
+                        ev(LibraryEvent::PlaylistTracks {
+                            key,
+                            change: ListChange::Loading(false),
+                        });
                     });
                 }
                 Err(e) => {
-                    me.emit(LibraryEvent::PlaylistTracks { key, change: ListChange::Loading(false) });
+                    me.emit(LibraryEvent::PlaylistTracks {
+                        key,
+                        change: ListChange::Loading(false),
+                    });
                     me.failed(epoch, &e);
                 }
             }
         });
     }
 
-    async fn fetch_playlist_tracks(client: &YmClient, key: PlaylistKey) -> Result<Vec<TrackItem>, ApiError> {
+    async fn fetch_playlist_tracks(
+        client: &YmClient,
+        key: PlaylistKey,
+    ) -> Result<Vec<TrackItem>, ApiError> {
         let mut playlist = client.users_playlist(key.uid, key.kind).await?;
         let empty = playlist.tracks.as_ref().is_none_or(Vec::is_empty);
         if empty && playlist.track_count.unwrap_or(0) > 0 {
             // fetch_tracks_async: тот же плейлист от имени владельца
-            let owner = playlist.owner.as_ref().and_then(|o| o.uid).unwrap_or(key.uid);
+            let owner = playlist
+                .owner
+                .as_ref()
+                .and_then(|o| o.uid)
+                .unwrap_or(key.uid);
             playlist = client.users_playlist(owner, key.kind).await?;
         }
         let shorts = playlist.tracks.unwrap_or_default();
-        let missing: Vec<String> = shorts.iter().filter(|s| s.track.is_none()).map(TrackShort::full_id).collect();
+        let missing: Vec<String> = shorts
+            .iter()
+            .filter(|s| s.track.is_none())
+            .map(TrackShort::full_id)
+            .collect();
         let mut fetched = Vec::with_capacity(missing.len());
         for chunk in missing.chunks(CHUNK) {
             fetched.extend(client.tracks(chunk).await?);
@@ -381,7 +482,9 @@ impl LibraryService {
     }
 
     pub fn toggle_like(&self, track: TrackItem) {
-        let Some((client, account)) = self.auth.session() else { return };
+        let Some((client, account)) = self.auth.session() else {
+            return;
+        };
         if track.track_id.is_empty() {
             return;
         }
@@ -394,22 +497,37 @@ impl LibraryService {
             let result = if liked {
                 client.users_likes_tracks_add(account.uid, &full_id).await
             } else {
-                client.users_likes_tracks_remove(account.uid, &full_id).await
+                client
+                    .users_likes_tracks_remove(account.uid, &full_id)
+                    .await
             };
             if let Err(e) = result {
                 me.apply_like(&back, !liked);
-                let action = if liked { "поставить" } else { "снять" };
+                let action = if liked {
+                    "поставить"
+                } else {
+                    "снять"
+                };
                 me.set_error(&format!("Не удалось {action} лайк: {e}"));
                 // иначе сердце молча откатывается и непонятно, что лайк не сохранился
-                me.emit(LibraryEvent::Notice(format!("Не удалось {action} лайк: {}", short_reason(&e))));
+                me.emit(LibraryEvent::Notice(format!(
+                    "Не удалось {action} лайк: {}",
+                    short_reason(&e)
+                )));
             }
         });
-        let kind = if liked { FeedbackKind::Like } else { FeedbackKind::Unlike };
+        let kind = if liked {
+            FeedbackKind::Like
+        } else {
+            FeedbackKind::Unlike
+        };
         self.emit(LibraryEvent::Feedback { kind, track });
     }
 
     pub fn dislike(&self, track: TrackItem) {
-        let Some((client, account)) = self.auth.session() else { return };
+        let Some((client, account)) = self.auth.session() else {
+            return;
+        };
         if track.track_id.is_empty() {
             return;
         }
@@ -419,31 +537,126 @@ impl LibraryService {
         }
         let full_id = track.full_id();
         self.rt.spawn(async move {
-            if let Err(e) = client.users_dislikes_tracks_add(account.uid, &full_id).await {
+            if let Err(e) = client
+                .users_dislikes_tracks_add(account.uid, &full_id)
+                .await
+            {
                 me.set_error(&format!("Не удалось отметить «Не рекомендовать»: {e}"));
-                me.emit(LibraryEvent::Notice(format!("Не удалось отметить «Не рекомендовать»: {}", short_reason(&e))));
+                me.emit(LibraryEvent::Notice(format!(
+                    "Не удалось отметить «Не рекомендовать»: {}",
+                    short_reason(&e)
+                )));
             }
         });
-        self.emit(LibraryEvent::Feedback { kind: FeedbackKind::Dislike, track });
+        self.emit(LibraryEvent::Feedback {
+            kind: FeedbackKind::Dislike,
+            track,
+        });
     }
 
-    /// Вставить трек в начало своего плейлиста `kind` (uid — аккаунт): GET плейлиста за ревизией → change
-    /// [insert at 0]; устаревшая ревизия (412, 409 или 400 wrong-revision) — перечитать и повторить один раз.
-    /// Успех: Notice «Добавлено в «<title>»», trackCount плейлиста +1 (Playlists Reset с обновлённым элементом),
-    /// если модель этого плейлиста загружена — PlaylistTracks Insert{at:0}. Ошибка: error_text + Notice «Не удалось добавить трек: <e>».
+    pub fn is_in_playlist(&self, track_id: &str, kind: i64) -> bool {
+        let target = bare_id(track_id);
+        if target.is_empty() {
+            return false;
+        }
+        let Some((_, account)) = self.auth.session() else {
+            return false;
+        };
+        let key = PlaylistKey {
+            uid: account.uid,
+            kind,
+        };
+        lock(&self.state)
+            .playlist_track_ids
+            .get(&key)
+            .is_some_and(|ids| ids.contains(target))
+    }
+
+    pub fn playlist_membership_revision(&self) -> u64 {
+        lock(&self.state).playlist_membership_revision
+    }
+
+    async fn prefetch_playlist_ids(&self, client: &YmClient, epoch: u64, keys: Vec<PlaylistKey>) {
+        for key in keys {
+            if lock(&self.state).generation != epoch {
+                return;
+            }
+            if let Ok(playlist) = client.users_playlist(key.uid, key.kind).await {
+                let ids = playlist
+                    .tracks
+                    .as_deref()
+                    .map(collect_track_ids_from_shorts)
+                    .unwrap_or_default();
+                let current = self.with_current(epoch, |st, ev| {
+                    st.playlist_track_ids.insert(key, ids);
+                    st.playlist_membership_revision += 1;
+                    ev(LibraryEvent::PlaylistMembershipChanged);
+                });
+                if !current {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Вставить трек в начало своего плейлиста `kind` (uid — аккаунт) с защитой от дубликатов.
     pub fn add_to_playlist(&self, track: TrackItem, kind: i64) {
-        let Some((client, account)) = self.auth.session() else { return };
+        let Some((client, account)) = self.auth.session() else {
+            return;
+        };
         if track.track_id.is_empty() {
             return;
         }
         let Some(me) = self.me.upgrade() else { return };
         let epoch = lock(&self.state).generation;
-        let key = PlaylistKey { uid: account.uid, kind };
+        let key = PlaylistKey {
+            uid: account.uid,
+            kind,
+        };
         self.rt.spawn(async move {
-            match Self::insert_track(&client, key, None, &track).await {
-                Ok(playlist) => me.track_added(epoch, key, &playlist, track),
+            match Self::insert_track_checked(&client, key, &track).await {
+                Ok(InsertOutcome::Added(playlist)) => me.track_added(epoch, key, &playlist, track),
+                Ok(InsertOutcome::AlreadyPresent(playlist)) => {
+                    let title = me.record_playlist_membership(epoch, key, &playlist);
+                    me.emit(LibraryEvent::Notice(format!("Уже есть в «{title}»")));
+                }
                 Err(e) => {
                     let text = format!("Не удалось добавить трек: {e}");
+                    me.set_error(&text);
+                    me.emit(LibraryEvent::Notice(text));
+                }
+            }
+        });
+    }
+
+    /// Удалить трек из своего плейлиста `kind` (по индексу, если совпадает, иначе первое вхождение).
+    pub fn remove_from_playlist(&self, track_id: String, kind: i64, index_hint: Option<usize>) {
+        let Some((client, account)) = self.auth.session() else {
+            return;
+        };
+        let target = bare_id(&track_id).to_owned();
+        if target.is_empty() {
+            return;
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        let epoch = lock(&self.state).generation;
+        let key = PlaylistKey {
+            uid: account.uid,
+            kind,
+        };
+        self.rt.spawn(async move {
+            match Self::delete_track(&client, key, &target, index_hint).await {
+                Ok(Some((playlist, removed_pos, copies_before))) => {
+                    me.track_removed(epoch, key, &playlist, &target, removed_pos, copies_before);
+                }
+                Ok(None) => {
+                    me.emit(LibraryEvent::Notice(
+                        "Трек не найден в плейлисте".to_owned(),
+                    ));
+                    me.load_playlist(key);
+                }
+                Err(e) => {
+                    let text = format!("Не удалось удалить трек: {e}");
                     me.set_error(&text);
                     me.emit(LibraryEvent::Notice(text));
                 }
@@ -458,12 +671,17 @@ impl LibraryService {
         if title.is_empty() {
             return;
         }
-        let Some((client, account)) = self.auth.session() else { return };
+        let Some((client, account)) = self.auth.session() else {
+            return;
+        };
         let Some(me) = self.me.upgrade() else { return };
         let epoch = lock(&self.state).generation;
         let track = track.filter(|t| !t.track_id.is_empty());
         self.rt.spawn(async move {
-            let created = match client.users_playlists_create(account.uid, &title, "public").await {
+            let created = match client
+                .users_playlists_create(account.uid, &title, "public")
+                .await
+            {
                 Ok(playlist) => playlist,
                 Err(e) => {
                     let text = format!("Не удалось создать плейлист: {e}");
@@ -472,12 +690,30 @@ impl LibraryService {
                     return;
                 }
             };
-            let name = created.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| title.clone());
+            let name = created
+                .title
+                .clone()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| title.clone());
             let mut notice = format!("Плейлист «{name}» создан");
             if let (Some(track), Some(kind)) = (track, created.kind) {
-                let key = PlaylistKey { uid: account.uid, kind };
+                let key = PlaylistKey {
+                    uid: account.uid,
+                    kind,
+                };
                 match Self::insert_track(&client, key, created.revision, &track).await {
-                    Ok(_) => notice.push_str(" и трек добавлен"),
+                    Ok(_) => {
+                        notice.push_str(" и трек добавлен");
+                        let track_bare = bare_id(&track.track_id).to_owned();
+                        me.with_current(epoch, |st, ev| {
+                            st.playlist_track_ids
+                                .entry(key)
+                                .or_default()
+                                .insert(track_bare);
+                            st.playlist_membership_revision += 1;
+                            ev(LibraryEvent::PlaylistMembershipChanged);
+                        });
+                    }
                     Err(e) => {
                         let text = format!("Не удалось добавить трек: {e}");
                         me.set_error(&text);
@@ -487,7 +723,8 @@ impl LibraryService {
             }
             match client.users_playlists_list(account.uid).await {
                 Ok(list) => {
-                    let items: Vec<PlaylistItem> = list.iter().map(PlaylistItem::from_playlist).collect();
+                    let items: Vec<PlaylistItem> =
+                        list.iter().map(PlaylistItem::from_playlist).collect();
                     me.with_current(epoch, |st, ev| {
                         st.playlists = items.clone();
                         ev(LibraryEvent::Playlists(ListChange::Reset(items)));
@@ -499,7 +736,40 @@ impl LibraryService {
         });
     }
 
-    /// Вставка в начало с одним повтором при устаревшей ревизии.
+    async fn insert_track_checked(
+        client: &YmClient,
+        key: PlaylistKey,
+        track: &TrackItem,
+    ) -> Result<InsertOutcome, ApiError> {
+        let mut playlist = client.users_playlist(key.uid, key.kind).await?;
+        let mut retried = false;
+        loop {
+            if playlist_contains_track(&playlist, &track.track_id) {
+                return Ok(InsertOutcome::AlreadyPresent(playlist));
+            }
+            let revision = playlist.revision.unwrap_or(0);
+            let result = client
+                .users_playlists_insert_track(
+                    key.uid,
+                    key.kind,
+                    revision,
+                    0,
+                    &track.track_id,
+                    &track.album_id,
+                )
+                .await;
+            match result {
+                Ok(updated) => return Ok(InsertOutcome::Added(updated)),
+                Err(e) if !retried && is_stale_revision(&e) => {
+                    retried = true;
+                    playlist = client.users_playlist(key.uid, key.kind).await?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Вставка в начало с одним повтором при устаревшей ревизии (для только что созданного плейлиста).
     async fn insert_track(
         client: &YmClient,
         key: PlaylistKey,
@@ -508,39 +778,213 @@ impl LibraryService {
     ) -> Result<Playlist, ApiError> {
         let mut revision = match revision {
             Some(r) => r,
-            None => client.users_playlist(key.uid, key.kind).await?.revision.unwrap_or(0),
+            None => client
+                .users_playlist(key.uid, key.kind)
+                .await?
+                .revision
+                .unwrap_or(0),
         };
         let mut retried = false;
         loop {
             let result = client
-                .users_playlists_insert_track(key.uid, key.kind, revision, 0, &track.track_id, &track.album_id)
+                .users_playlists_insert_track(
+                    key.uid,
+                    key.kind,
+                    revision,
+                    0,
+                    &track.track_id,
+                    &track.album_id,
+                )
                 .await;
             match result {
                 Err(e) if !retried && is_stale_revision(&e) => {
                     retried = true;
-                    revision = client.users_playlist(key.uid, key.kind).await?.revision.unwrap_or(0);
+                    revision = client
+                        .users_playlist(key.uid, key.kind)
+                        .await?
+                        .revision
+                        .unwrap_or(0);
                 }
                 other => return other,
             }
         }
     }
 
+    async fn delete_track(
+        client: &YmClient,
+        key: PlaylistKey,
+        target_bare_id: &str,
+        index_hint: Option<usize>,
+    ) -> Result<Option<(Playlist, usize, usize)>, ApiError> {
+        let mut playlist = client.users_playlist(key.uid, key.kind).await?;
+        let mut retried = false;
+        loop {
+            let shorts = playlist.tracks.as_deref().unwrap_or_default();
+            let copies_before = shorts
+                .iter()
+                .filter(|s| bare_id(&s.full_id()) == target_bare_id)
+                .count();
+            let pos = index_hint
+                .filter(|&i| {
+                    shorts
+                        .get(i)
+                        .is_some_and(|s| bare_id(&s.full_id()) == target_bare_id)
+                })
+                .or_else(|| {
+                    shorts
+                        .iter()
+                        .position(|s| bare_id(&s.full_id()) == target_bare_id)
+                });
+            let Some(pos) = pos else {
+                return Ok(None);
+            };
+            let revision = playlist.revision.unwrap_or(0);
+            match client
+                .users_playlists_delete_tracks(
+                    key.uid,
+                    key.kind,
+                    revision,
+                    pos as i64,
+                    (pos + 1) as i64,
+                )
+                .await
+            {
+                Ok(updated) => return Ok(Some((updated, pos, copies_before))),
+                Err(e) if !retried && is_stale_revision(&e) => {
+                    retried = true;
+                    playlist = client.users_playlist(key.uid, key.kind).await?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn record_playlist_membership(
+        &self,
+        epoch: u64,
+        key: PlaylistKey,
+        playlist: &Playlist,
+    ) -> String {
+        let mut title = playlist.title.clone().unwrap_or_default();
+        let ids = playlist
+            .tracks
+            .as_deref()
+            .map(collect_track_ids_from_shorts);
+        self.with_current(epoch, |st, ev| {
+            if title.is_empty()
+                && let Some(item) = st
+                    .playlists
+                    .iter()
+                    .find(|p| p.uid == key.uid && p.kind == key.kind)
+            {
+                title = item.title.clone();
+            }
+            if let Some(ids) = ids {
+                st.playlist_track_ids.insert(key, ids);
+                st.playlist_membership_revision += 1;
+                ev(LibraryEvent::PlaylistMembershipChanged);
+            }
+        });
+        title
+    }
+
     fn track_added(&self, epoch: u64, key: PlaylistKey, playlist: &Playlist, track: TrackItem) {
         let mut title = playlist.title.clone().unwrap_or_default();
+        let track_bare = bare_id(&track.track_id).to_owned();
         self.with_current(epoch, |st, ev| {
-            if let Some(item) = st.playlists.iter_mut().find(|p| p.uid == key.uid && p.kind == key.kind) {
+            if let Some(item) = st
+                .playlists
+                .iter_mut()
+                .find(|p| p.uid == key.uid && p.kind == key.kind)
+            {
                 item.track_count = playlist.track_count.unwrap_or(item.track_count + 1);
                 if title.is_empty() {
                     title = item.title.clone();
                 }
-                ev(LibraryEvent::Playlists(ListChange::Reset(st.playlists.clone())));
+                ev(LibraryEvent::Playlists(ListChange::Reset(
+                    st.playlists.clone(),
+                )));
+            }
+            if !track_bare.is_empty() {
+                st.playlist_track_ids
+                    .entry(key)
+                    .or_default()
+                    .insert(track_bare);
+                st.playlist_membership_revision += 1;
+                ev(LibraryEvent::PlaylistMembershipChanged);
             }
             if let Some(tracks) = st.playlist_tracks.get_mut(&key) {
                 tracks.insert(0, track.clone());
-                ev(LibraryEvent::PlaylistTracks { key, change: ListChange::Insert { at: 0, items: vec![track] } });
+                ev(LibraryEvent::PlaylistTracks {
+                    key,
+                    change: ListChange::Insert {
+                        at: 0,
+                        items: vec![track],
+                    },
+                });
             }
         });
         self.emit(LibraryEvent::Notice(format!("Добавлено в «{title}»")));
+    }
+
+    fn track_removed(
+        &self,
+        epoch: u64,
+        key: PlaylistKey,
+        playlist: &Playlist,
+        target_bare_id: &str,
+        removed_pos: usize,
+        copies_before: usize,
+    ) {
+        let mut title = playlist.title.clone().unwrap_or_default();
+        self.with_current(epoch, |st, ev| {
+            if let Some(item) = st
+                .playlists
+                .iter_mut()
+                .find(|p| p.uid == key.uid && p.kind == key.kind)
+            {
+                item.track_count = playlist
+                    .track_count
+                    .unwrap_or_else(|| item.track_count.saturating_sub(1));
+                if title.is_empty() {
+                    title = item.title.clone();
+                }
+                ev(LibraryEvent::Playlists(ListChange::Reset(
+                    st.playlists.clone(),
+                )));
+            }
+            if let Some(tracks) = st.playlist_tracks.get_mut(&key) {
+                let local_pos = if tracks
+                    .get(removed_pos)
+                    .is_some_and(|t| bare_id(&t.track_id) == target_bare_id)
+                {
+                    Some(removed_pos)
+                } else {
+                    tracks
+                        .iter()
+                        .position(|t| bare_id(&t.track_id) == target_bare_id)
+                };
+                if let Some(at) = local_pos {
+                    tracks.remove(at);
+                    ev(LibraryEvent::PlaylistTracks {
+                        key,
+                        change: ListChange::Remove { at, count: 1 },
+                    });
+                }
+                st.playlist_track_ids
+                    .insert(key, collect_track_ids_from_items(tracks));
+            } else if let Some(shorts) = &playlist.tracks {
+                st.playlist_track_ids
+                    .insert(key, collect_track_ids_from_shorts(shorts));
+            } else if copies_before <= 1
+                && let Some(ids) = st.playlist_track_ids.get_mut(&key)
+            {
+                ids.remove(target_bare_id);
+            }
+            st.playlist_membership_revision += 1;
+            ev(LibraryEvent::PlaylistMembershipChanged);
+        });
+        self.emit(LibraryEvent::Notice(format!("Удалено из «{title}»")));
     }
 
     /// Закреплённые волны: загрузка GET /pins после входа; seed вида "track:<id>", "artist:<id>".
@@ -566,22 +1010,38 @@ impl LibraryService {
         if seed.is_empty() {
             return;
         }
-        let Some(client) = self.auth.client() else { return };
+        let Some(client) = self.auth.client() else {
+            return;
+        };
         let Some(me) = self.me.upgrade() else { return };
         if !self.set_pinned(&seed, pin) {
             return;
         }
         self.rt.spawn(async move {
-            let result = if pin { client.pin_wave(&seed).await.map(drop) } else { client.unpin_wave(&seed).await };
+            let result = if pin {
+                client.pin_wave(&seed).await.map(drop)
+            } else {
+                client.unpin_wave(&seed).await
+            };
             match result {
                 Ok(()) => {
-                    let text = if pin { "Волна закреплена" } else { "Волна откреплена" };
+                    let text = if pin {
+                        "Волна закреплена"
+                    } else {
+                        "Волна откреплена"
+                    };
                     me.emit(LibraryEvent::Notice(text.to_owned()));
                 }
                 Err(e) => {
                     me.set_pinned(&seed, !pin);
-                    let action = if pin { "закрепить" } else { "открепить" };
-                    me.emit(LibraryEvent::Notice(format!("Не удалось {action} волну: {e}")));
+                    let action = if pin {
+                        "закрепить"
+                    } else {
+                        "открепить"
+                    };
+                    me.emit(LibraryEvent::Notice(format!(
+                        "Не удалось {action} волну: {e}"
+                    )));
                 }
             }
         });
@@ -590,7 +1050,11 @@ impl LibraryService {
     /// true — состояние изменилось.
     fn set_pinned(&self, seed: &str, pinned: bool) -> bool {
         let mut st = lock(&self.state);
-        let changed = if pinned { st.pins.insert(seed.to_owned()) } else { st.pins.remove(seed) };
+        let changed = if pinned {
+            st.pins.insert(seed.to_owned())
+        } else {
+            st.pins.remove(seed)
+        };
         if changed {
             st.pins_revision += 1;
             self.emit(LibraryEvent::PinsChanged);
@@ -622,7 +1086,10 @@ impl LibraryService {
             st.liked_ids.insert(bare_id(&id).to_owned());
             if row.is_none() {
                 st.liked.insert(0, track.clone());
-                self.emit(LibraryEvent::Liked(ListChange::Insert { at: 0, items: vec![track.clone()] }));
+                self.emit(LibraryEvent::Liked(ListChange::Insert {
+                    at: 0,
+                    items: vec![track.clone()],
+                }));
             }
         } else {
             st.liked_ids.remove(bare_id(&id));
@@ -648,7 +1115,11 @@ impl LibraryService {
             st.liked_loading = false;
             self.emit(LibraryEvent::Liked(ListChange::Loading(false)));
         }
-        Self::set_error_locked(&mut st, &self.events, &format!("Не удалось загрузить библиотеку: {error}"));
+        Self::set_error_locked(
+            &mut st,
+            &self.events,
+            &format!("Не удалось загрузить библиотеку: {error}"),
+        );
     }
 
     fn clear(&self) {
@@ -671,14 +1142,25 @@ impl LibraryService {
         self.emit(LibraryEvent::LikesChanged);
         for (key, tracks) in st.playlist_tracks.iter_mut() {
             tracks.clear();
-            self.emit(LibraryEvent::PlaylistTracks { key: *key, change: ListChange::Reset(Vec::new()) });
+            self.emit(LibraryEvent::PlaylistTracks {
+                key: *key,
+                change: ListChange::Reset(Vec::new()),
+            });
+        }
+        if !st.playlist_track_ids.is_empty() {
+            st.playlist_track_ids.clear();
+            st.playlist_membership_revision += 1;
+            self.emit(LibraryEvent::PlaylistMembershipChanged);
         }
         if !st.pins.is_empty() {
             st.pins.clear();
             st.pins_revision += 1;
             self.emit(LibraryEvent::PinsChanged);
         }
-        if !st.server_top_artists.is_empty() || !st.history_tracks.is_empty() || st.year_results.is_some() {
+        if !st.server_top_artists.is_empty()
+            || !st.history_tracks.is_empty()
+            || st.year_results.is_some()
+        {
             st.server_top_artists.clear();
             st.history_tracks.clear();
             st.year_results = None;
@@ -720,12 +1202,23 @@ mod tests {
 
     #[test]
     fn playlist_key_id() {
-        assert_eq!(PlaylistKey { uid: 12, kind: 1003 }.id(), "12:1003");
+        assert_eq!(
+            PlaylistKey {
+                uid: 12,
+                kind: 1003
+            }
+            .id(),
+            "12:1003"
+        );
     }
 
     #[test]
     fn stale_revision() {
-        let http = |status| ApiError::Http { status, code: String::new(), message: String::new() };
+        let http = |status| ApiError::Http {
+            status,
+            code: String::new(),
+            message: String::new(),
+        };
         assert!(is_stale_revision(&http(412)));
         assert!(is_stale_revision(&http(409)));
         assert!(!is_stale_revision(&http(500)));
@@ -733,7 +1226,10 @@ mod tests {
             code: "wrong-revision".into(),
             message: "Wrong revision".into()
         }));
-        assert!(!is_stale_revision(&ApiError::BadRequest { code: "validate".into(), message: "bad".into() }));
+        assert!(!is_stale_revision(&ApiError::BadRequest {
+            code: "validate".into(),
+            message: "bad".into()
+        }));
         assert!(!is_stale_revision(&ApiError::NotFound("x".into())));
     }
 
@@ -742,5 +1238,35 @@ mod tests {
         assert_eq!(bare_id("123:456"), "123");
         assert_eq!(bare_id("123"), "123");
         assert_eq!(bare_id(""), "");
+    }
+
+    #[test]
+    fn playlist_membership_matches_bare_id() {
+        use ym_api::models::IdString;
+        let playlist = Playlist {
+            tracks: Some(vec![
+                TrackShort {
+                    id: Some(IdString("111".into())),
+                    album_id: Some(IdString("222".into())),
+                    timestamp: None,
+                    track: None,
+                },
+                TrackShort {
+                    id: Some(IdString("333".into())),
+                    album_id: None,
+                    timestamp: None,
+                    track: None,
+                },
+            ]),
+            ..Default::default()
+        };
+        assert!(playlist_contains_track(&playlist, "111:999"));
+        assert!(playlist_contains_track(&playlist, "111"));
+        assert!(playlist_contains_track(&playlist, "333:555"));
+        assert!(!playlist_contains_track(&playlist, "444"));
+        let ids = collect_track_ids_from_shorts(playlist.tracks.as_deref().unwrap());
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains("111"));
+        assert!(ids.contains("333"));
     }
 }

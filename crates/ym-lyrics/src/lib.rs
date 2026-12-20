@@ -267,14 +267,25 @@ impl LyricsFetcher {
         order: &[String],
         enabled: &[String],
     ) -> LyricsResult {
-        if let Some(cached) = self.read_cache(&query.track_id).await {
+        let mut fallback = None;
+        if let Some(mut cached) = self.read_cache(&query.track_id).await {
             let allowed = enabled.is_empty() || enabled.iter().any(|e| e.trim().eq_ignore_ascii_case(&cached.source));
             if allowed {
-                return cached;
+                if cached.source != "LyricsPlus" || cached.kind == "plain" {
+                    return cached;
+                }
+                cached.kind = lrc::lyricsplus_kind(&cached.lines).into();
+                if cached.kind != "plain" {
+                    return cached;
+                }
+                fallback = Some(cached);
             }
         }
         let mut result = self.fetch_ordered(query, "", yandex, order, enabled).await;
-        if result.ok {
+        if !result.ok && let Some(cached) = fallback {
+            result = cached;
+        }
+        if result.ok && result.kind != "plain" {
             result.lines = add_gaps(std::mem::take(&mut result.lines), query.duration);
         }
         // Источник с ошибкой (503, таймаут) мог знать текст — такое «не найдено» не кэшируем
@@ -317,16 +328,21 @@ impl LyricsFetcher {
             }
         }
 
+        let mut plain = None;
         for prov in provider_list {
             if !enabled.is_empty() && !enabled.iter().any(|e| e.trim().eq_ignore_ascii_case(prov)) {
                 continue;
             }
             if let Some(res) = fetch_provider(prov, http, &self.cache_dir, query, mxm_user_token, &yandex, &mut errors).await {
+                if res.kind == "plain" {
+                    plain = Some(res);
+                    continue;
+                }
                 return res;
             }
         }
 
-        LyricsResult::not_found(errors)
+        plain.unwrap_or_else(|| LyricsResult::not_found(errors))
     }
 }
 
@@ -364,7 +380,7 @@ async fn fetch_provider(
         "LyricsPlus" => {
             if let Some(lines) = attempt(errors, "lyricsplus", sources::lyricsplus_fetch(http, query).await).flatten() {
                 if !lines.is_empty() {
-                    return Some(LyricsResult::found("LyricsPlus", "word", lines));
+                    return Some(LyricsResult::found("LyricsPlus", lrc::lyricsplus_kind(&lines), lines));
                 }
             }
         }

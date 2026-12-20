@@ -25,6 +25,7 @@ Item {
     property int resumeMs: 3000
 
     readonly property var lines: Lyrics.lines
+    readonly property bool plain: Lyrics.kind === "plain"
     // Трек уже сменился, а текст ещё от прошлого: гасим и не обрабатываем (иначе позиция 0 запускает
     // каскад прокрутки по всем строкам старого текста — несколько тяжёлых кадров подряд).
     readonly property bool stale: Lyrics.trackId !== Player.trackId
@@ -43,6 +44,7 @@ Item {
     signal shifted(real dy)
 
     onLinesChanged: {
+        resumeTimer.stop()
         jumpTimer.restart()      // новый текст встаёт на место без анимации
         following = true
         manualAnim.running = false
@@ -158,6 +160,10 @@ Item {
     }
 
     function tick() {
+        if (plain) {
+            activeIndex = -1
+            return
+        }
         pos = playerPos()
         // строка становится активной (и начинает ехать) чуть раньше, чем её поют
         const at = pos + scrollLeadMs / 1000
@@ -204,6 +210,10 @@ Item {
 
     function easeOut(x) {
         return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3)
+    }
+
+    function isRtlText(s) {
+        return /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(s ?? "")
     }
 
     TextMetrics {
@@ -302,7 +312,7 @@ Item {
         icon: "lyrics"
         text: "К текущей строке"
         visible: opacity > 0
-        opacity: !root.following && root.lines.length > 0 && !root.stale ? 1 : 0
+        opacity: !root.plain && !root.following && root.lines.length > 0 && !root.stale ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.motion.effectsFast } }
         onClicked: root.resumeFollowing()
     }
@@ -312,7 +322,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 4
-        text: Lyrics.source + (Lyrics.kind === "word" ? " · по словам" : " · по строкам")
+        text: Lyrics.source + (root.plain ? " · без синхронизации" : Lyrics.kind === "word" ? " · по словам" : " · по строкам")
         type: "labelSmall"
         color: Theme.fgSurfaceVariant
         opacity: 0.6
@@ -393,7 +403,7 @@ Item {
             manualAnim.running = false
             col.y = _manualTarget
         }
-        resumeTimer.restart()
+        if (!plain) resumeTimer.restart()
     }
     function resumeFollowing() {
         resumeTimer.stop()
@@ -438,6 +448,7 @@ Item {
         readonly property var modelData: root._lines[index] ?? ({ gap: true, t: 0, e: 0 })
 
         readonly property bool isGap: !!modelData.gap
+        readonly property bool isRtl: !isGap && root.isRtlText((modelData.w ?? []).map(w => w.x).join(""))
         readonly property bool isActive: index === root.activeIndex
         // root.pos читают только активная строка и предыдущая — остальные не пересчитываются каждый кадр
         readonly property bool filling: !isGap && (isActive || (index === root.activeIndex - 1 && root.pos < modelData.e))
@@ -542,11 +553,11 @@ Item {
             height: line.isGap ? 0 : Math.max(1, layout.rows) * root.rowH
 
             // Строка, начавшая заливаться, сразу непрозрачна: неспетые слова приглушает шейдер
-            opacity: line.filling ? 1 : fadeOpacity
+            opacity: root.plain || line.filling ? 1 : fadeOpacity
             property real fadeOpacity: line.filling ? 1 : Math.max(0.22, root.dimAlpha * (line.hovered ? 1.9 : (1 - 0.1 * Math.max(0, line.dist - 1))))
             Behavior on fadeOpacity { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
 
-            readonly property bool blurred: root.blurInactive && !line.filling && !line.hovered && line.dist < 8
+            readonly property bool blurred: !root.plain && root.blurInactive && !line.filling && !line.hovered && line.dist < 8
             layer.enabled: blurred
             layer.effect: MultiEffect {
                 blurEnabled: true
@@ -560,6 +571,21 @@ Item {
                 const n = wordRep.count
                 const avail = width
                 const pos = []
+                if (line.isRtl) {
+                    let right = avail, row = 0
+                    for (let i = 0; i < n; i++) {
+                        const it = wordRep.itemAt(i)
+                        const w = it ? it.implicitWidth : 0
+                        const tw = it ? it.textWidth : 0
+                        if (right < avail && right - tw < 0) {
+                            row++
+                            right = avail
+                        }
+                        pos.push({ x: right - tw, row: row })
+                        right -= w
+                    }
+                    return { pos: pos, rows: row + 1 }
+                }
                 let x = 0, row = 0
                 for (let i = 0; i < n; i++) {
                     const it = wordRep.itemAt(i)
@@ -624,11 +650,11 @@ Item {
         // Обработчики, а не MouseArea: MouseArea забрала бы нажатие, и перетаскивание текста не началось бы
         HoverHandler {
             id: hover
-            enabled: !line.isGap
+            enabled: !root.plain && !line.isGap
             cursorShape: Qt.PointingHandCursor
         }
         TapHandler {
-            enabled: !line.isGap
+            enabled: !root.plain && !line.isGap
             onTapped: {
                 root.seekTo(line.modelData.t)
                 root.resumeFollowing()
@@ -652,6 +678,7 @@ Item {
         // root.pos читается, только пока строка активна
         readonly property real progress: lineActive ? root.wordProgress(modelData, root.pos) : 0
         readonly property real glow: held && lineActive ? Math.sin(Math.PI * progress) : 0
+        readonly property bool rtl: root.isRtlText(txt) || line.isRtl
 
         implicitWidth: label.implicitWidth + (spaced ? spaceMetrics.advanceWidth : 0)
         implicitHeight: root.rowH
@@ -684,6 +711,7 @@ Item {
                 property real progress: -feather + word.progress * (1 + 2 * feather)
                 property real dimAlpha: root.dimAlpha
                 property real glow: word.glow
+                property real rtl: word.rtl ? 1.0 : 0.0
                 fragmentShader: root.fillShader
             }
         }

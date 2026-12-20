@@ -318,11 +318,26 @@ pub fn parse_qrc(qrc: &str) -> Vec<Line> {
     lines
 }
 
+pub fn lyricsplus_kind(lines: &[Line]) -> &'static str {
+    let mut starts = lines.iter().filter_map(|line| match line {
+        Line::Words { t, .. } => Some(*t),
+        Line::Gap { .. } => None,
+    });
+    let first = starts.next().unwrap_or_default();
+    if !starts.any(|t| t != first) {
+        "plain"
+    } else if lines.iter().any(|l| matches!(l, Line::Words { i: false, .. })) {
+        "word"
+    } else {
+        "line"
+    }
+}
+
 pub fn parse_lyricsplus(value: &serde_json::Value) -> Vec<Line> {
     let Some(arr) = value.as_array() else { return Vec::new() };
     let mut lines = Vec::new();
     for item in arr {
-        let Some(line_time_ms) = item.get("time").and_then(|v| v.as_f64()) else { continue };
+        let line_time_ms = item.get("time").and_then(|v| v.as_f64()).unwrap_or_default();
         let line_start = line_time_ms / 1000.0;
 
         let mut syllables: Vec<(String, f64, f64)> = Vec::new();
@@ -338,6 +353,7 @@ pub fn parse_lyricsplus(value: &serde_json::Value) -> Vec<Line> {
         }
 
         if !syllables.is_empty() {
+            let line_start = if line_start <= 0.0 { syllables[0].1 } else { line_start };
             let words = group_syllables(&syllables);
             if !words.is_empty() {
                 let full_text: String = words.iter().map(|w| w.x.as_str()).collect();
@@ -390,6 +406,22 @@ pub fn add_gaps(lines: Vec<Line>, duration: f64) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyricsplus_distinguishes_plain_text_and_syllable_timing() {
+        let plain = parse_lyricsplus(&serde_json::json!([
+            {"time": 0, "text": "Первая строка"}, {"time": 0, "text": "Вторая строка"}
+        ]));
+        assert_eq!(lyricsplus_kind(&plain), "plain");
+        assert_eq!(plain[0].text(), "Первая строка");
+        let timed = parse_lyricsplus(&serde_json::json!([
+            {"time": 0, "syllabus": [{"text": "Вторая", "time": 9000}]},
+            {"syllabus": [{"text": "Первая", "time": 1000}]}
+        ]));
+        assert_eq!(lyricsplus_kind(&timed), "word");
+        assert_eq!(timed[0].start(), 1.0);
+        assert_eq!(timed[1].start(), 9.0);
+    }
 
     fn words(line: &Line) -> &[Word] {
         match line {

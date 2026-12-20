@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, RwLock};
 
@@ -62,12 +64,7 @@ impl CensorDatabase {
         database
     }
 
-    /// Возвращает ссылку из базы без предварительного HEAD-запроса.
-    ///
-    /// GitHub Raw иногда отвечает на HEAD иначе, чем на GET (а прокси могут
-    /// вообще блокировать HEAD). Такая проверка не должна отбрасывать запись:
-    /// плеер сам проверит фактический GET, а известная ссылка нужна как раз для
-    /// треков, которые API Яндекса отдаёт с 401/403/404.
+    /// Версия записи входит в URL и тем самым в ключ кэша.
     pub async fn replacement_url(&self, track_id: &str) -> Option<String> {
         if !self.initial_attempt_done.load(AtomicOrdering::Acquire) {
             let notified = self.initial_attempt_finished.notified();
@@ -79,28 +76,10 @@ impl CensorDatabase {
         track_id_candidates(track_id).find_map(|candidate| replacements.get(candidate).cloned())
     }
 
-    /// Возвращает ссылку после быстрой проверки HEAD. Если HEAD не поддержан
-    /// сетью, `replacement_url` всё равно может использовать запись после
-    /// ошибки API Яндекса.
-    pub async fn available_url(&self, track_id: &str) -> Option<String> {
-        let url = self.replacement_url(track_id).await?;
-        match self
-            .http
-            .head(&url)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-        {
-            Ok(response) if response.status().is_success() => Some(url),
-            Ok(response) => {
-                tracing::debug!(track_id, status = %response.status(), "ссылка F_ckCensor недоступна");
-                None
-            }
-            Err(error) => {
-                tracing::debug!(track_id, %error, "не удалось проверить ссылку F_ckCensor");
-                None
-            }
-        }
+    pub async fn cached_audio(&self, url: &str) -> anyhow::Result<String> {
+        let dir = ym_platform::dirs::cache_subdir("replacements");
+        let path = cache_audio(&self.http, &dir, url).await?;
+        Ok(path.to_string_lossy().into_owned())
     }
 
     async fn fetch(&self) -> anyhow::Result<usize> {
@@ -327,9 +306,88 @@ fn compare_versions(left: &[u64], right: &[u64]) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
+async fn cache_audio(
+    http: &reqwest::Client,
+    dir: &std::path::Path,
+    url: &str,
+) -> anyhow::Result<std::path::PathBuf> {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let path = dir.join(format!("{:x}.audio", Sha256::digest(url)));
+    if path.is_file() {
+        return Ok(path);
+    }
+    let mut response = http.get(url).send().await?.error_for_status()?;
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "неполный ответ"
+    );
+    let expected = response.content_length();
+    anyhow::ensure!(expected.is_none_or(|n| n <= LIMIT), "слишком большой файл");
+    let (file, temp) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    let mut size = 0;
+    while let Some(chunk) = response.chunk().await? {
+        size += chunk.len() as u64;
+        anyhow::ensure!(size <= LIMIT, "слишком большой файл");
+        file.write_all(&chunk).await?;
+    }
+    anyhow::ensure!(
+        size > 0 && expected.is_none_or(|n| n == size),
+        "неполный файл"
+    );
+    file.flush().await?;
+    drop(file);
+    temp.persist(&path)?;
+
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    let mut old = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let other = entry.path();
+        if other != path && other.extension().is_some_and(|ext| ext == "audio") {
+            if let Ok(meta) = entry.metadata().await {
+                old.push((meta.modified().ok(), other, meta.len()));
+            }
+        }
+    }
+    old.sort_unstable();
+    for (_, other, len) in old.into_iter().rev() {
+        size += len;
+        if size > 128 * 1024 * 1024 {
+            let _ = tokio::fs::remove_file(other).await;
+        }
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn replacement_reopens_without_server() {
+        use tokio::io::AsyncReadExt;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/track?v=1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            let _ = socket.read(&mut buffer).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nID3abc")
+                .await
+                .unwrap();
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let first = cache_audio(&http, dir.path(), &url).await.unwrap();
+        server.await.unwrap();
+        let second = cache_audio(&http, dir.path(), &url).await.unwrap();
+        assert_eq!(first, second);
+        assert_eq!(std::fs::read(second).unwrap(), b"ID3abc");
+        assert!(cache_audio(&http, dir.path(), &url.replace("v=1", "v=2"))
+            .await
+            .is_err());
+    }
 
     #[test]
     fn parses_storage_urls_and_preserves_upstream_priorities() {

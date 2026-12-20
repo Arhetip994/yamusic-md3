@@ -38,11 +38,29 @@ data class PlayerState(
     val remoteDevice: String? = null,
 )
 
+internal enum class PlaybackSource(val short: String, val label: String) {
+    YANDEX("Я", "Яндекс Музыка"),
+    CENSOR("FC", "F_ckCensor"),
+    REISSUE("Я+", "Яндекс · переиздание"),
+    DOWNLOAD("↓", "Скачано"),
+}
+
 /** Связь интерфейса с плеером в [PlaybackService]: состояние — потоком, команды — методами. */
 @OptIn(UnstableApi::class)
-class PlayerConnection(private val context: Context) {
+class PlayerConnection(private val context: Context, private val settings: io.github.yaskorinov.yamusic.data.Settings) {
     private val _state = MutableStateFlow(PlayerState())
     val state = _state.asStateFlow()
+
+    // Плеер заранее открывает соседние треки. Храним источник по ID, чтобы они не меняли метку текущего.
+    internal val sources = MutableStateFlow<Map<String, PlaybackSource>>(emptyMap())
+
+    @Synchronized
+    internal fun reportSource(id: String, source: PlaybackSource) {
+        val known = sources.value
+        if (known[id] == source) return
+        val recent = if (known.size >= 32) known - known.keys.first() else known
+        sources.value = recent + (id to source)
+    }
 
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -142,7 +160,7 @@ class PlayerConnection(private val context: Context) {
     fun playLocal(tracks: List<Track>, index: Int, context: PlayContext, shuffle: Boolean = false, positionMs: Long = 0L) {
         val player = controller ?: return
         val start = tracks.getOrNull(index)
-        val playable = tracks.filter { it.available }
+        val playable = if (settings.censorEnabled.value) tracks else tracks.filter { it.available }
         if (playable.isEmpty()) return
         val from = playable.indexOf(start).coerceAtLeast(0)
         player.shuffleModeEnabled = shuffle
@@ -151,7 +169,7 @@ class PlayerConnection(private val context: Context) {
         player.play()
     }
 
-    /** Играть список с трека [index]; недоступные треки в очередь не попадают. */
+    /** Играть список с трека [index]. */
     fun play(tracks: List<Track>, index: Int, context: PlayContext, shuffle: Boolean = false, positionMs: Long = 0L) {
         val rClient = remoteClient
         if (rClient?.isConnected == true) {

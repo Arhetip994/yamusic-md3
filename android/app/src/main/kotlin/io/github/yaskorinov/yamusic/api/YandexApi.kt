@@ -205,6 +205,22 @@ class YandexApi(private val http: OkHttpClient) {
         )
     }
 
+    suspend fun reissue(id: String): Track? {
+        val original = tracks(listOf(id)).firstOrNull { it.id == id } ?: return null
+        val artist = original.artistRefs.firstOrNull() ?: return null
+        val query = mapOf("text" to "${artist.name} ${original.title}", "nocorrect" to "True",
+            "type" to "track", "page" to "0", "playlist-in-best" to "True")
+        val found = call(SearchDto.serializer(), request("/search", query))
+        found.tracks.results.map { it.toTrack() }.firstOrNull { original.matchesReissue(it) }?.let { return it }
+        if (original.albumId.isBlank()) return null
+        val album = call(AlbumDto.serializer(), request("/albums/${original.albumId}/with-tracks"))
+        for (edition in album.duplicates.take(3)) {
+            if (edition.id.isBlank()) continue
+            album(edition.id).tracks.firstOrNull { original.matchesReissue(it) }?.let { return it }
+        }
+        return null
+    }
+
     suspend fun album(id: String): AlbumPage {
         val album = call(AlbumDto.serializer(), request("/albums/$id/with-tracks"))
         return AlbumPage(album.toAlbum(), album.volumes.flatten().map { it.toTrack() })
@@ -223,7 +239,7 @@ class YandexApi(private val http: OkHttpClient) {
             brief.albums
         }
         return ArtistPage(
-            artist = brief.artist.toArtist(),
+            artist = brief.artist.toArtist().copy(monthlyListeners = brief.stats?.lastMonthListeners),
             popular = brief.popularTracks.map { it.toTrack() },
             albums = albums.sortedWith(compareByDescending<AlbumDto> { it.year }.thenByDescending { it.releaseDate }).map { it.toAlbum() },
         )
